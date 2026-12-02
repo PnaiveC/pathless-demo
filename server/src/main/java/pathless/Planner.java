@@ -2,6 +2,7 @@ package pathless;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
@@ -36,14 +37,21 @@ class Planner {
                 (task.get("goalId") == null || !Boolean.TRUE.equals(get("goals", string(task, "goalId")).get("archived"))) &&
                 (task.get("date") == null || string(task, "date").equals(day.toString()) ||
                     (!Boolean.TRUE.equals(task.get("done")) && date(string(task, "date")).isBefore(day))))
-                .sorted(Comparator.comparing(task -> string(task, "date"))).toList();
+                .sorted(Comparator.comparing(task -> string(task, "date"))).map(this::withPackStatus).toList();
         }
-        if (action == null && Set.of("goals", "tasks").contains(kind)) return get(kind, id);
+        if (action == null && kind.equals("tasks")) return withPackStatus(get(kind, id));
+        if (action == null && kind.equals("goals")) return get(kind, id);
         if ("schedule".equals(action) && kind.equals("goals")) {
             get("goals", id);
             var day = requestedDate == null ? today() : date(requestedDate);
             return pending(id).stream().filter(task -> date(string(task, "date")).isAfter(day))
-                .sorted(Comparator.comparing(task -> string(task, "date"))).toList();
+                .sorted(Comparator.comparing(task -> string(task, "date"))).map(this::withPackStatus).toList();
+        }
+        if ("overview".equals(action) && kind.equals("goals")) {
+            var goal = get("goals", id);
+            var entries = all("tasks").stream().filter(task -> id.equals(task.get("goalId"))
+                && !Boolean.TRUE.equals(task.get("withdrawn"))).sorted(Comparator.comparing(task -> string(task, "date"))).map(this::withPackStatus).toList();
+            return Map.of("goal", goal, "tasks", entries);
         }
         if ("activities".equals(action) && kind.equals("tasks")) return activities(id);
         if ("pack".equals(action) && kind.equals("tasks")) {
@@ -71,6 +79,9 @@ class Planner {
         else if (method.equals("POST") && kind.equals("goals") && "drafts".equals(action)) result = draft(id, input);
         else if (method.equals("POST") && kind.equals("goals") && "changes".equals(action)) result = change(id, input);
         else if (method.equals("POST") && kind.equals("goals") && "reviews".equals(action)) result = review(id, input);
+        else if (method.equals("POST") && kind.equals("plans") && "preview".equals(id) && action == null) result = preview(input);
+        else if (method.equals("POST") && kind.equals("plans") && "confirm".equals(id) && action == null) result = confirm(input);
+        else if (method.equals("POST") && kind.equals("tasks") && "assessment".equals(action)) result = assessment(id, input);
         else if (method.equals("POST") && kind.equals("packs") && "prepare".equals(id) && action == null) result = prepare(input);
         else throw error(HttpStatus.NOT_FOUND, "入口不存在");
         put("request", key, Map.of("route", route, "input", input, "result", result));
@@ -140,10 +151,11 @@ class Planner {
         var task = new LinkedHashMap<>(old);
         task.putIfAbsent("id", uuid());
         if (old.isEmpty() && input.get("goalId") != null) task.put("goalId", required(input, "goalId"));
-        for (String field : List.of("title", "date", "minutes", "standard", "kind", "difficulty", "reason", "needsTemplate", "withdrawn", "startFeedback")) {
+        for (String field : List.of("title", "date", "minutes", "standard", "kind", "difficulty", "reason", "needsTemplate", "firstStep", "exercise", "links", "withdrawn", "startFeedback")) {
             if (input.containsKey(field)) task.put(field, input.get(field));
         }
         required(task, "title");
+        if (input.containsKey("links")) task.put("links", links(input.get("links")));
         if (task.get("date") != null) date(required(task, "date"));
         if (task.get("minutes") != null) number(task, "minutes", 1, 1440);
         task.putIfAbsent("originalDate", task.get("date"));
@@ -151,7 +163,7 @@ class Planner {
         if (!task.containsKey("remaining") || (activities(string(task, "id")).isEmpty() && input.containsKey("minutes"))) {
             task.put("remaining", task.get("minutes"));
         }
-        var contentFields = List.of("title", "standard", "kind", "needsTemplate");
+        var contentFields = List.of("title", "standard", "kind", "needsTemplate", "firstStep", "exercise");
         boolean changed = contentFields.stream().anyMatch(field -> !Objects.equals(old.get(field), task.get(field)));
         if (!old.isEmpty() && !Objects.equals(old.get("standard"), task.get("standard"))
             && !activities(string(task, "id")).isEmpty()) throw invalid("已有行动，请另建任务承接新标准");
@@ -189,8 +201,8 @@ class Planner {
             case "done", "practice" -> 0;
             case "notDone" -> count(task, "remaining");
             case "partial", "blocked" -> {
-                required(input, "notes");
-                yield number(input, "remaining", 1, 1440);
+                yield input.containsKey("remaining") ? number(input, "remaining", 1, 1440)
+                    : count(task, "remaining");
             }
             default -> throw invalid("选择有效的行动结果");
         };
@@ -203,19 +215,221 @@ class Planner {
         action.put("minutes", minutes);
         action.put("remaining", remaining);
         action.put("notes", string(input, "notes"));
-        action.put("feeling", string(input, "feeling"));
+        action.put("feeling", feeling(input));
         action.put("standard", string(task, "standard"));
         action.put("estimate", task.get("minutes"));
+        String assessmentId = string(input, "assessmentId");
+        if (!assessmentId.isBlank()) {
+            var assessment = get("assessment", assessmentId);
+            if (!id.equals(assessment.get("taskId")) || !Objects.equals(task.get("contentRevision"), assessment.get("revision"))
+                || !string(input, "notes").equals(assessment.get("evidence"))) throw invalid("执行证据或任务已变化，请重新评估");
+            action.put("assessment", assessment);
+        }
         put("activities", string(action, "id"), action);
         if (!outcome.equals("practice") && (latest == null || !day.isBefore(date(string(latest, "date"))))) {
             task.put("remaining", remaining);
             task.put("done", outcome.equals("done"));
             task.put("outcome", outcome);
+            if (!feeling(input).isBlank()) task.put("latestFeeling", feeling(input));
             if (outcome.equals("done")) task.put("completedOn", day.toString());
             put("tasks", id, task);
         }
         if (goal != null && !outcome.equals("practice")) bump(goal);
         return action;
+    }
+
+    private Map<String, Object> preview(Map<String, Object> input) {
+        String idea = required(input, "idea");
+        String goalId = string(input, "goalId");
+        LocalDate start = today();
+        var goal = new LinkedHashMap<String, Object>();
+        List<Map<String, Object>> existing = List.of();
+        if (goalId.isBlank()) {
+            goal.put("title", idea);
+            goal.put("outcome", idea);
+            goal.put("foundation", string(input, "foundation"));
+            goal.put("start", start.toString());
+            goal.put("deadline", input.getOrDefault("deadline", start.toString()));
+            goal.put("minutes", input.getOrDefault("minutes", 45));
+            number(goal, "minutes", 1, 1440);
+        } else {
+            goal.putAll(get("goals", goalId));
+            if (Boolean.TRUE.equals(goal.get("archived"))) throw invalid("计划已归档");
+            start = Collections.max(List.of(start, date(string(goal, "start"))));
+            existing = pending(goalId);
+            if (input.containsKey("deadline")) goal.put("deadline", required(input, "deadline"));
+        }
+        LocalDate end = date(required(goal, "deadline"));
+        if (end.isBefore(start) || end.isAfter(start.plusYears(1))) throw invalid("请提供可用的目标截止日");
+        LocalDate windowEnd = Collections.min(List.of(end, start.plusDays(6)));
+        final LocalDate windowStart = start;
+        var modelGoal = new LinkedHashMap<>(goal);
+        modelGoal.remove("links");
+        var modelTasks = existing.stream().map(task -> {
+            var summary = new LinkedHashMap<>(task);
+            summary.remove("links");
+            return summary;
+        }).toList();
+        var response = model.ask("""
+            为个人开发学习工作台建议一条中文执行路线。用户的新要求在 idea，goal 是计划，
+            existing 是已有未结任务。新建时优先安排今天可执行的一项。补充时沿用原目标，
+            保留已有任务，只建议新增工作，尊重日期与预算，如需要取舍在 reason 中说明。
+            先以用户起点、前置能力、交付和材料评估可行性，分钟仅用于排程。
+            返回 JSON：title（短标题）、route（一条路线）、reason（可行性依据或需要澄清的问题）、
+            tasks（1到7个可选择的能力条目；每项 title,date,minutes,standard,kind,firstStep,exercise,needsTemplate）。
+            title 写这项练习要掌握的能力。日期仅供确认后排程参考。
+            date 在 windowStart 与 windowEnd 之间；minutes 是正整数；
+            standard 是1到3条可观察的交付条件，允许字符串或字符串数组；kind 是 reading 或 coding；
+            firstStep 给立即可做的第一步；exercise 给自足的题目、样例或操作材料。
+            不编造网页链接；没有基础信息时说明假设。
+            """, Map.of("idea", idea, "goal", modelGoal, "existing", modelTasks, "windowStart", start.toString(), "windowEnd", windowEnd.toString()));
+        if (response == null || !response.path("tasks").isArray() || response.path("tasks").isEmpty()
+            || response.path("tasks").size() > 7 || response.path("route").asText().isBlank()) {
+            throw error(HttpStatus.BAD_GATEWAY, "模型未返回可执行路线，请重试");
+        }
+        var tasks = json.convertValue(response.path("tasks"), new TypeReference<List<Map<String, Object>>>() {});
+        var clean = new ArrayList<Map<String, Object>>();
+        for (var proposal : tasks) {
+            var entry = new LinkedHashMap<String, Object>();
+            for (String field : List.of("title", "date")) entry.put(field, required(proposal, field));
+            for (String field : List.of("standard", "firstStep", "exercise")) {
+                if (proposal.get(field) instanceof List<?> lines && lines.stream().allMatch(String.class::isInstance)) {
+                    proposal.put(field, String.join("\n", lines.stream().map(String.class::cast).toList()));
+                }
+                entry.put(field, required(proposal, field));
+            }
+            entry.put("minutes", number(proposal, "minutes", 1, 1440));
+            entry.put("kind", "coding".equals(proposal.get("kind")) ? "coding" : "reading");
+            entry.put("needsTemplate", Boolean.TRUE.equals(proposal.get("needsTemplate")));
+            var scheduled = date(string(entry, "date"));
+            if (scheduled.isBefore(windowStart) || scheduled.isAfter(windowEnd)) throw invalid("模型任务超出排程窗口，请重试");
+            clean.add(entry);
+        }
+        String label = response.path("title").asText();
+        if (goalId.isBlank() && !label.isBlank() && label.length() <= 80) goal.put("title", label);
+        var combined = new ArrayList<>(existing);
+        combined.addAll(clean);
+        goal.put("links", links(mergedLinks(goal.get("links"), input.get("links"))));
+        String previewId = uuid();
+        var preview = Map.<String, Object>of("id", previewId, "goal", goal, "goalId", goalId, "idea", idea,
+            "route", response.path("route").asText(), "reason", response.path("reason").asText(), "tasks", clean,
+            "overloads", overloads(goal, combined));
+        put("preview", previewId, preview);
+        return preview;
+    }
+
+    private Map<String, Object> confirm(Map<String, Object> input) {
+        String previewId = required(input, "previewId");
+        var preview = get("preview", previewId);
+        if (preview.get("confirmedGoalId") instanceof String confirmedId) return get("goals", confirmedId);
+        var proposed = json.convertValue(preview.get("goal"), new TypeReference<Map<String, Object>>() {});
+        String goalId = string(preview, "goalId");
+        var tasks = json.convertValue(preview.get("tasks"), new TypeReference<List<Map<String, Object>>>() {});
+        if (!goalId.isBlank()) revision(get("goals", goalId), Map.of("baseRevision", proposed.get("revision")));
+        if (input.containsKey("selections")) tasks = selectedTasks(tasks, input.get("selections"), proposed, goalId);
+        if (goalId.isBlank()) goalId = string(saveGoal(new LinkedHashMap<>(), proposed, false), "id");
+        var current = get("goals", goalId);
+        var committed = change(goalId, Map.of("baseRevision", current.get("revision"), "tasks", tasks,
+            "deadline", proposed.get("deadline"), "reason", string(preview, "idea"),
+            "supplement", string(preview, "goalId").isBlank() ? "" : string(preview, "idea"),
+            "route", string(preview, "route"), "links", links(proposed.get("links"))));
+        String first = tasks.stream().map(entry -> string(entry, "date")).min(String::compareTo).orElseThrow();
+        for (String day : new LinkedHashSet<>(List.of(first, today().toString()))) {
+            prepare(Map.of("goalId", goalId, "date", day));
+        }
+        preview.put("confirmedGoalId", goalId);
+        put("preview", previewId, preview);
+        return committed;
+    }
+
+    private List<Map<String, Object>> selectedTasks(List<Map<String, Object>> candidates, Object raw,
+                                                     Map<String, Object> goal, String goalId) {
+        if (!(raw instanceof List<?> selections) || selections.isEmpty() || selections.size() > candidates.size()) {
+            throw invalid("请至少选择一项能力");
+        }
+        var start = Collections.max(List.of(today(), date(string(goal, "start"))));
+        var end = Collections.min(List.of(start.plusDays(6), date(string(goal, "deadline"))));
+        var used = new HashMap<LocalDate, Integer>();
+        if (!goalId.isBlank()) for (var task : pending(goalId)) {
+            used.merge(date(string(task, "date")), count(task, "remaining"), Integer::sum);
+        }
+        var seen = new HashSet<Integer>();
+        var tasks = new ArrayList<Map<String, Object>>();
+        for (Object rawSelection : selections) {
+            if (!(rawSelection instanceof Map<?, ?>)) throw invalid("能力条目无效");
+            Map<String, Object> edit = json.convertValue(rawSelection, new TypeReference<>() {});
+            int index = number(edit, "index", 0, candidates.size() - 1);
+            if (!seen.add(index)) throw invalid("能力条目重复");
+            var task = new LinkedHashMap<>(candidates.get(index));
+            for (String field : List.of("title", "standard", "firstStep", "exercise")) {
+                if (edit.containsKey(field)) task.put(field, required(edit, field));
+            }
+            if (edit.containsKey("links")) task.put("links", links(edit.get("links")));
+            int amount = count(task, "minutes");
+            var preferred = date(string(task, "date"));
+            var chosen = preferred.isBefore(start) ? start : preferred;
+            while (!chosen.isAfter(end) && used.getOrDefault(chosen, 0) + amount > budget(goal, chosen)) chosen = chosen.plusDays(1);
+            if (chosen.isAfter(end)) {
+                chosen = start;
+                while (!chosen.isAfter(end) && used.getOrDefault(chosen, 0) + amount > budget(goal, chosen)) chosen = chosen.plusDays(1);
+            }
+            if (chosen.isAfter(end)) throw invalid("当前期限与预算放不下所选条目，请减少选择或调整期限");
+            task.put("date", chosen.toString());
+            used.merge(chosen, amount, Integer::sum);
+            tasks.add(task);
+        }
+        return tasks;
+    }
+
+    private List<String> mergedLinks(Object left, Object right) {
+        var merged = new LinkedHashSet<>(links(left));
+        merged.addAll(links(right));
+
+        return List.copyOf(merged);
+    }
+
+    private List<String> links(Object value) {
+        if (value == null) return List.of();
+        if (!(value instanceof List<?> entries) || entries.size() > 20) throw invalid("最多保存 20 条链接");
+        var result = new LinkedHashSet<String>();
+        for (Object entry : entries) {
+            try {
+                if (!(entry instanceof String raw) || raw.length() > 2048) throw new IllegalArgumentException();
+                URI uri = URI.create(raw.strip());
+                if (uri.getScheme() == null || !Set.of("http", "https").contains(uri.getScheme().toLowerCase(Locale.ROOT))
+                    || uri.getHost() == null || uri.getRawUserInfo() != null) throw new IllegalArgumentException();
+                result.add(uri.toString());
+            } catch (IllegalArgumentException e) {
+                throw invalid("链接须为完整的 HTTP 或 HTTPS 地址");
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private String feeling(Map<String, Object> input) {
+        String value = string(input, "feeling");
+        if (!Set.of("", "easy", "simple", "medium", "difficult", "crazy").contains(value)) throw invalid("请选择有效的难度体感");
+        return value;
+    }
+
+    private Map<String, Object> assessment(String id, Map<String, Object> input) {
+        var task = get("tasks", id);
+        String evidence = required(input, "evidence");
+        String standard = required(task, "standard");
+        var reply = model.ask("""
+            用中文按完成标准评估用户提供的执行证据。按条判断是否支持，耗时不得作达标依据。
+            用户描述属于自报证据；缺信息标 insufficient，不声称运行过测试或验证过掌握程度。
+            返回 JSON 对象 verdict (met、partial 或 insufficient), reason（简明逐条依据）, next（最少补充或下一步）。
+            用户难度体感 feeling 为 easy / simple / medium / difficult / crazy，供给出下一步建议，不能单独作为达标证据。
+            """, Map.of("standard", standard, "evidence", evidence, "feeling", feeling(input)));
+        String verdict = reply == null ? "" : reply.path("verdict").asText();
+        if (!Set.of("met", "partial", "insufficient").contains(verdict) || reply.path("reason").asText().isBlank()) {
+            throw error(HttpStatus.BAD_GATEWAY, "模型未返回可用评估，请重试");
+        }
+        var result = Map.<String, Object>of("id", uuid(), "taskId", id, "revision", count(task, "contentRevision"),
+            "evidence", evidence, "verdict", verdict, "reason", reply.path("reason").asText(), "next", reply.path("next").asText());
+        put("assessment", string(result, "id"), result);
+        return result;
     }
 
     private Map<String, Object> draft(String id, Map<String, Object> input) {
@@ -259,6 +473,14 @@ class Planner {
             goal.put("deadline", end.toString());
         }
         if (!(input.get("tasks") instanceof List<?> list)) throw invalid("任务清单无效");
+        if (input.containsKey("route")) goal.put("route", required(input, "route"));
+        if (input.containsKey("links")) goal.put("links", links(input.get("links")));
+        if (!string(input, "supplement").isBlank()) {
+            var supplements = new ArrayList<>();
+            if (goal.get("supplements") instanceof List<?> earlier) supplements.addAll(earlier);
+            supplements.add(string(input, "supplement"));
+            goal.put("supplements", supplements);
+        }
         var planned = new ArrayList<>(pending(id));
         var updates = new ArrayList<Map<String, Object>>();
         var changes = new ArrayList<Map<String, Object>>();
@@ -338,8 +560,8 @@ class Planner {
                 pack = new LinkedHashMap<>();
                 pack.put("taskId", task.get("id"));
                 pack.put("status", "ready");
-                pack.put("firstStep", "打开任务参考，开始：" + string(task, "title"));
-                pack.put("exercise", "按任务要求完成练习，记录实际产出或阻碍。");
+                pack.put("firstStep", string(task, "firstStep").isBlank() ? "打开任务参考，开始：" + string(task, "title") : string(task, "firstStep"));
+                pack.put("exercise", string(task, "exercise").isBlank() ? "按任务要求完成练习，记录实际产出或阻碍。" : string(task, "exercise"));
                 pack.put("standard", string(task, "standard"));
                 var title = string(task, "title") + " " + string(task, "standard") +
                     (task.get("goalId") == null ? "" : string(get("goals", string(task, "goalId")), "title"));
@@ -413,6 +635,13 @@ class Planner {
         return all("activities").stream().filter(item -> taskId.equals(item.get("taskId")))
             .sorted(Comparator.comparing((Map<String, Object> a) -> string(a, "date"))
                 .thenComparingInt(a -> count(a, "sequence"))).toList();
+    }
+
+    private Map<String, Object> withPackStatus(Map<String, Object> task) {
+        task.put("packReady", find("pack", packId(task)) != null);
+        task.put("links", mergedLinks(task.get("links"), task.get("goalId") == null ? null
+            : get("goals", string(task, "goalId")).get("links")));
+        return task;
     }
 
     private String packId(Map<String, Object> task) {

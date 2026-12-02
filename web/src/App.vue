@@ -1,45 +1,134 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-type Goal = { id: string; title: string; outcome: string; foundation: string; start: string; deadline: string; minutes: number; revision: number; archived?: boolean }
-type Task = { id: string; title: string; goalId?: string; date?: string; originalDate?: string; completedOn?: string; originalMinutes?: number; minutes?: number; standard?: string; outcome?: string; kind?: string; done?: boolean; needsTemplate?: boolean; startFeedback?: string }
-type Activity = { id: string; date: string; outcome: string; minutes: number; notes: string }
-type Pack = { firstStep: string; exercise: string; standard: string; reference?: string; template?: string; templatePath?: string }
-type DraftTask = Omit<Task, 'id'> & { id?: string; reason?: string; difficulty?: string }
-type Draft = { baseRevision: number; tasks: DraftTask[]; overloads: { date: string; deficit: number }[] }
-type Review = { backlog: Task[]; remaining: number; budget: number; deficit: number; blocked: boolean; advice?: string; overloads: { date: string; deficit: number }[] }
-
-const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
+import DateField from './components/DateField.vue'
+import PlanEditor from './components/PlanEditor.vue'
+import TaskDetail from './components/TaskDetail.vue'
+import { clearPairing, previewTemplate } from './agentClient'
+import { splitLinks, todayInShanghai } from './dates'
+import type { Activity, Assessment, Goal, Pack, Proposal, ResultForm, Review, Selection, Task } from './types'
+const today = todayInShanghai()
 const goals = ref<Goal[]>([])
 const tasks = ref<Task[]>([])
 const activeGoal = ref('')
 const selected = computed(() => goals.value.find(goal => goal.id === activeGoal.value))
 const day = ref(today)
+const page = ref<'today' | 'plan'>('today')
+const planTasks = ref<Task[]>([])
+const filter = ref<'open' | 'all' | 'done' | 'blocked'>('open')
+const menuOpen = ref(false)
+const personOpen = ref(false)
+const editor = ref<'new' | 'supplement'>()
+const assessment = ref<Assessment>()
+const assessedEvidence = ref('')
+const selfConfirmed = ref(false)
+const onDate = computed(() => tasks.value.filter(task => task.date === day.value))
+const completed = computed(() => onDate.value.filter(task => task.done).length)
+const blockers = computed(() => onDate.value.filter(task => !task.done && task.outcome === 'blocked').length)
+const percentage = computed(() => onDate.value.length ? Math.round(100 * completed.value / onDate.value.length) : 0)
+const displayDate = computed(() => new Intl.DateTimeFormat('zh-CN', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'Asia/Shanghai' }).format(new Date(day.value + 'T12:00:00+08:00')))
+const visibleTasks = computed(() => {
+  const list = page.value === 'plan' ? planTasks.value : tasks.value
+  return list.filter(task => page.value === 'plan' || filter.value === 'all' ||
+    (filter.value === 'open' && !task.done) || (filter.value === 'done' && task.date === day.value && task.done) ||
+    (filter.value === 'blocked' && task.date === day.value && !task.done && task.outcome === 'blocked'))
+    .sort((a, b) => Number(!!a.done) - Number(!!b.done) ||
+      Number(b.date === day.value && !!b.packReady && b.outcome !== 'blocked') -
+      Number(a.date === day.value && !!a.packReady && a.outcome !== 'blocked') ||
+      (a.date ?? '').localeCompare(b.date ?? ''))
+})
+const pendingDescription = computed(() => tasks.value.filter(task => task.date && task.date < day.value && !task.done).length)
+const activeName = computed(() => planLabel(active.value?.goalId))
+
+function planLabel(id?: string) {
+  return goals.value.find(goal => goal.id === id)?.title ?? '想做的事'
+}
+
+function stateLabel(task: Task) {
+  if (task.done) return '已完成'
+  if (task.outcome === 'blocked') return '受阻'
+  if (task.outcome === 'partial') return '进行中'
+  if (task.date && task.date < day.value) return '逾期'
+  return task.packReady ? '可以开始' : '待开始'
+}
+
+function startEditor(mode: 'new' | 'supplement') {
+  editor.value = mode
+  menuOpen.value = false
+}
+
+function getProposal(input: object) {
+  return api<Proposal>('/plans/preview', input)
+}
+
+async function applyProposal(previewId: string, selections: Selection[]) {
+  const goal = await api<Goal>('/plans/confirm', { previewId, selections })
+  activeGoal.value = goal.id
+  page.value = 'today'
+  day.value = today
+  filter.value = 'open'
+  await refresh()
+  busy.value = false
+  editor.value = undefined
+  message.value = '计划已确认，首批执行资料已准备'
+}
+
+async function addQuick() {
+  await api('/tasks', { title: quick.value, date: quickDate.value, links: splitLinks(quickLinks.value) })
+  quick.value = ''
+  quickLinks.value = ''
+  await refresh()
+}
+
+async function logout() {
+  await api('/session', undefined, 'DELETE')
+  clearPairing()
+  active.value = undefined
+  editor.value = undefined
+  goals.value = []
+  tasks.value = []
+  planTasks.value = []
+  activeGoal.value = ''
+  page.value = 'today'
+  personOpen.value = false
+  login.value = true
+}
+async function openPlan(id: string) {
+  activeGoal.value = id
+  changeGoal()
+  page.value = 'plan'
+  const data = await api<{ tasks: Task[] }>('/goals/' + id + '/overview')
+  planTasks.value = data.tasks
+}
+
+async function evaluateTask() {
+  if (!active.value || !result.value.notes.trim()) return
+  const evidence = result.value.notes.trim()
+  assessment.value = await api<Assessment>('/tasks/' + active.value.id + '/assessment', { evidence, feeling: result.value.feeling })
+  assessedEvidence.value = evidence
+}
 const password = ref('')
 const login = ref(false)
 const busy = ref(false)
 const error = ref('')
 const message = ref('')
-const goalForm = ref({ title: '', outcome: '', foundation: '', start: today, deadline: today, minutes: 45 })
-const taskForm = ref({ title: '', date: today, minutes: 30, standard: '', kind: 'reading', needsTemplate: false })
 const quick = ref('')
+const quickLinks = ref('')
+const quickDate = ref(today)
 const active = ref<Task>()
 const history = ref<Activity[]>([])
 const pack = ref<Pack>()
-const draft = ref<Draft>()
 const review = ref<Review>()
 const revisedDeadline = ref('')
 const reschedule = ref<Record<string, string>>({})
-const outcomeLabels: Record<string, string> = { done: '完成', partial: '部分完成', blocked: '受阻', notDone: '未做', practice: '复习' }
-const result = ref({ date: today, outcome: 'done', minutes: 15, remaining: 15, notes: '', feeling: '' })
+
+const result = ref<ResultForm>({ date: today, outcome: 'done', minutes: 15, notes: '', feeling: '' })
 const activityKey = ref(crypto.randomUUID())
 const newTaskDate = ref(today)
 const elapsed = computed(() => history.value.filter(item => item.outcome !== 'practice').reduce((sum, item) => sum + item.minutes, 0))
-const agentUrl = 'http://127.0.0.1:17831'
-let agentToken = ''
 
 async function api<T = void>(path: string, body?: object, method = 'POST', key = crypto.randomUUID()): Promise<T> {
-  const response = await fetch('/api/v1' + path, body === undefined ? {} : {
+  const response = await fetch('/api/v1' + path, body === undefined ? { method: method === 'DELETE' ? 'DELETE' : 'GET' } : {
     method, headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body),
   })
   if (!response.ok) {
@@ -66,33 +155,25 @@ async function refresh() {
   ])
   goals.value = loadedGoals
   tasks.value = loadedTasks
+  if (page.value === 'plan' && activeGoal.value) {
+    planTasks.value = (await api<{ tasks: Task[] }>('/goals/' + activeGoal.value + '/overview')).tasks
+  }
   if (!activeGoal.value) activeGoal.value = loadedGoals.find(goal => !goal.archived)?.id ?? ''
 }
 
 function changeGoal() {
-  draft.value = undefined
   review.value = undefined
   revisedDeadline.value = selected.value?.deadline ?? ''
 }
 
-async function saveGoal() {
-  const goal = await api<Goal>('/goals', goalForm.value)
-  activeGoal.value = goal.id
-  changeGoal()
-  await refresh()
-}
-
-async function createTask() {
-  if (!selected.value) return
-  await api('/tasks', { ...taskForm.value, goalId: selected.value.id, baseRevision: selected.value.revision })
-  taskForm.value.title = ''
-  await refresh()
-}
-
 async function selectTask(task: Task) {
   active.value = task
+  assessment.value = undefined
+  assessedEvidence.value = ''
+  selfConfirmed.value = false
   newTaskDate.value = task.date ?? day.value
-  result.value.outcome = task.done ? 'practice' : 'done'
+  result.value.outcome = 'done'
+  result.value.feeling = ''
   result.value.notes = ''
   result.value.date = today
   activityKey.value = crypto.randomUUID()
@@ -114,9 +195,10 @@ async function moveTask() {
 
 async function saveActivity() {
   const task = active.value
-  if (!task) return
+  if (!task || (result.value.outcome === 'done' && !selfConfirmed.value)) return
   await api('/tasks/' + task.id + '/activities', {
-    ...result.value, minutes: result.value.outcome === 'notDone' ? 0 : result.value.minutes,
+    ...result.value, assessmentId: assessment.value && assessedEvidence.value === result.value.notes.trim() ? assessment.value.id : '',
+    minutes: result.value.outcome === 'notDone' ? 0 : result.value.minutes,
   }, 'POST', activityKey.value)
   await selectTask(await api<Task>('/tasks/' + task.id))
   await refresh()
@@ -127,7 +209,8 @@ async function startTask(feedback: string) {
   const task = active.value
   if (!task || task.startFeedback) return
   const goal = goals.value.find(item => item.id === task.goalId)
-  active.value = await api<Task>('/tasks/' + task.id, { startFeedback: feedback, baseRevision: goal?.revision }, 'PATCH')
+  await api<Task>('/tasks/' + task.id, { startFeedback: feedback, baseRevision: goal?.revision }, 'PATCH')
+  active.value = await api<Task>('/tasks/' + task.id)
   await refresh()
 }
 
@@ -139,21 +222,8 @@ async function prepare(request: object) {
       throw e
     })
   }
-  message.value = '已准备 ' + packs.length + ' 项'
-}
-
-async function createDraft() {
-  if (selected.value) draft.value = await api<Draft>('/goals/' + selected.value.id + '/drafts', { date: day.value })
-}
-
-async function confirmDraft() {
-  if (!selected.value || !draft.value) return
-  const goalId = selected.value.id
-  const days = draft.value.tasks.map(task => task.date).filter((date): date is string => !!date).sort()
-  await api('/goals/' + goalId + '/changes', { ...draft.value, reason: '确认近期计划' })
-  draft.value = undefined
   await refresh()
-  if (days[0]) await prepare({ goalId, date: days[0] })
+  message.value = '已准备 ' + packs.length + ' 项'
 }
 
 async function closeDay(suggest = false, manual = false) {
@@ -186,176 +256,117 @@ async function copyTemplate() {
 
 async function sendTemplate() {
   if (!pack.value?.template || !pack.value.templatePath) return
-  async function agent(path: string, body: object) {
-    const response = await fetch(agentUrl + path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...(agentToken ? { Authorization: 'Bearer ' + agentToken } : {}) },
-      body: JSON.stringify(body),
-    }).catch(() => { throw new Error('无法连接本地 Agent，可复制模板继续') })
-    if (!response.ok) {
-      if (response.status === 401) agentToken = ''
-      throw new Error(await response.text())
-    }
-    return response.json()
-  }
-  if (!agentToken) agentToken = (await agent('/pair', {})).token
-  const reply = await agent('/preview', { operationId: crypto.randomUUID(), relativePath: pack.value.templatePath, content: pack.value.template })
+  const reply = await previewTemplate(pack.value.templatePath, pack.value.template)
   message.value = reply.status === 'created' ? '已创建模板' : '已取消写入'
 }
-
 onMounted(() => run(refresh))
 </script>
 
 <template>
-  <main>
-    <header>
-      <h1>目标执行工作台</h1>
-      <input v-if="!login" v-model="day" type="date" aria-label="执行日" @change="run(refresh)">
-    </header>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-if="message" role="status">{{ message }}</p>
-    <form v-if="login" class="card" @submit.prevent="run(async () => { await api('/session', { password }); login = false; password = ''; await refresh() })">
-      <h2>登录工作台</h2>
-      <label>工作台密码 <input v-model="password" type="password" autocomplete="current-password" required></label>
-      <button :disabled="busy">登录</button>
+  <main v-if="login" class="login">
+    <form class="panel" @submit.prevent="run(async () => { await api('/session', { password }); login = false; password = ''; await refresh() })">
+      <div class="brand"><span class="brandmark">◈</span> Pathless</div>
+      <h1>登录待办</h1>
+      <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+      <label>待办密码<input v-model="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" :disabled="busy">登录</button>
     </form>
-    <template v-else>
-      <div class="layout">
-        <section class="card">
-          <h2>待执行任务</h2>
-          <form class="row" @submit.prevent="run(async () => { await api('/tasks', { title: quick }); quick = ''; await refresh() })">
-            <input v-model.trim="quick" placeholder="添加独立待办" aria-label="独立待办" required>
-            <button :disabled="busy">添加</button>
-          </form>
-          <p v-if="!tasks.length" class="muted">这一天还没有任务。</p>
-          <ul class="tasks">
-            <li v-for="task in tasks" :key="task.id">
-              <button class="task" :class="{ current: active?.id === task.id }" @click="run(() => selectTask(task))">
-                <strong>{{ task.title }}</strong>
-                <span>{{ task.done ? '已完成' : task.date && task.date < day ? '逾期 · ' + task.date : task.outcome ? outcomeLabels[task.outcome] : '未结' }}{{ task.minutes ? ' · ' + task.minutes + ' 分钟' : '' }}</span>
-                <span v-if="task.standard">{{ task.standard }}</span>
-              </button>
-            </li>
-          </ul>
-        </section>
-
-        <section v-if="active" :key="active.id" class="card">
-          <h2>{{ active.title }}</h2>
-          <p v-if="active.standard">完成标准 · {{ active.standard }}</p>
-          <form v-if="!active.done" class="row" @submit.prevent="run(moveTask)">
-            <label>调整安排日 <input v-model="newTaskDate" type="date" required></label>
-            <button :disabled="busy || newTaskDate === active.date">保存日期</button>
-          </form>
-          <div v-if="!active.startFeedback" class="row">
-            <button @click="run(() => startTask('ready'))">能直接开始</button>
-            <select aria-label="还需准备的内容" @change="run(() => startTask(($event.target as HTMLSelectElement).value))">
-              <option value="" selected disabled>还需准备</option><option>资料</option><option>文件</option><option>步骤</option><option>其他</option>
-            </select>
-          </div>
-          <div v-if="pack" class="resource">
-            <p>{{ pack.firstStep }}</p><p>{{ pack.exercise }}</p>
-            <a v-if="pack.reference" :href="pack.reference" target="_blank" rel="noopener noreferrer">Go 官方入门资料</a>
-            <template v-if="pack.template">
-              <pre>{{ pack.template }}</pre>
-              <div class="row"><button @click="run(copyTemplate)">复制模板</button><button @click="run(sendTemplate)">在 Agent 中预览</button></div>
-            </template>
-          </div>
-          <button v-else :disabled="busy" @click="run(() => prepare({ taskId: active?.id }))">准备材料</button>
-          <h3>记录结果</h3>
-          <form @submit.prevent="run(saveActivity)">
-            <div class="row">
-              <label>执行日 <input v-model="result.date" type="date" :max="today" required></label>
-              <label>结果 <select v-model="result.outcome"><option v-for="(label, key) in outcomeLabels" :key="key" :value="key" :disabled="active.done ? key !== 'practice' : key === 'practice'">{{ label }}</option></select></label>
-              <label v-if="result.outcome !== 'notDone'">实际分钟 <input v-model.number="result.minutes" type="number" min="1" max="1440" required></label>
-              <label v-if="['partial', 'blocked'].includes(result.outcome)">剩余分钟 <input v-model.number="result.remaining" type="number" min="1" max="1440" required></label>
-            </div>
-            <label>产出、余项或阻碍 <textarea v-model="result.notes" :required="['partial', 'blocked'].includes(result.outcome)"></textarea></label>
-            <label>难度反馈 <select v-model="result.feeling"><option value="">可选</option><option>偏易</option><option>合适</option><option>偏难</option></select></label>
-            <button :disabled="busy">保存结果</button>
-          </form>
-          <p v-if="history.length">实际 {{ elapsed }} 分钟<span v-if="active.originalMinutes !== undefined && active.originalMinutes !== null">，原预计 {{ active.originalMinutes }} 分钟<span v-if="elapsed !== active.originalMinutes">，{{ elapsed < active.originalMinutes ? '少用' : '多用' }} {{ Math.abs(elapsed - active.originalMinutes) }} 分钟</span></span></p>
-          <p v-if="active.completedOn && active.originalDate">实际完成 {{ active.completedOn }} · 原定 {{ active.originalDate }}<span v-if="active.completedOn !== active.originalDate"> · {{ active.completedOn < active.originalDate ? '提前' : '推迟' }} {{ Math.abs(Date.parse(active.completedOn) - Date.parse(active.originalDate)) / 86400000 }} 天</span></p>
-          <ul><li v-for="item in history" :key="item.id">{{ item.date }} · {{ outcomeLabels[item.outcome] }} · {{ item.minutes }} 分钟 {{ item.notes }}</li></ul>
-        </section>
-
-        <section class="card wide">
-          <h2>目标与计划</h2>
-          <details :open="goals.length === 0">
-            <summary>创建目标</summary>
-            <form @submit.prevent="run(saveGoal)">
-              <label>标题 <input v-model.trim="goalForm.title" required></label>
-              <label>期望产出 <input v-model.trim="goalForm.outcome"></label>
-              <label>起始水平 <input v-model.trim="goalForm.foundation"></label>
-              <div class="row"><label>开始日 <input v-model="goalForm.start" type="date" required></label><label>截止日 <input v-model="goalForm.deadline" type="date" required></label><label>每日分钟 <input v-model.number="goalForm.minutes" type="number" min="0" max="1440" required></label></div>
-              <button :disabled="busy">保存目标</button>
-            </form>
-          </details>
-          <template v-if="goals.length">
-            <label>当前目标 <select v-model="activeGoal" @change="changeGoal"><option v-for="goal in goals" :key="goal.id" :value="goal.id" :disabled="goal.archived">{{ goal.title }}</option></select></label>
-            <form v-if="selected" @submit.prevent="run(createTask)">
-              <div class="row"><label>任务 <input v-model.trim="taskForm.title" required></label><label>安排日期 <input v-model="taskForm.date" type="date" required></label><label>预计分钟 <input v-model.number="taskForm.minutes" type="number" min="1" max="1440" required></label></div>
-              <label>完成标准 <input v-model.trim="taskForm.standard" required></label>
-              <div class="row"><label>任务形式 <select v-model="taskForm.kind"><option value="reading">阅读</option><option value="coding">编码</option></select></label><label v-if="taskForm.kind === 'coding'"><input v-model="taskForm.needsTemplate" type="checkbox"> 需要模板</label></div>
-              <button :disabled="busy">排入任务</button>
-            </form>
-            <div v-if="selected" class="row actions"><button :disabled="busy" @click="run(createDraft)">生成近期草案</button><button :disabled="busy" @click="run(() => closeDay())">结束今天</button></div>
-          </template>
-          <form v-if="draft" @submit.prevent="run(confirmDraft)">
-            <h3>近期计划草案</h3>
-            <p v-for="item in draft.overloads" :key="item.date" class="error">{{ item.date }} 有 {{ item.deficit }} 分钟超出预算，请修改后确认。</p>
-            <div v-for="(entry, index) in draft.tasks" :key="index" class="resource">
-              <div class="row"><input v-model.trim="entry.title" aria-label="任务标题" required><input v-model="entry.date" type="date" aria-label="安排日期" required><input v-model.number="entry.minutes" type="number" min="1" aria-label="预计分钟" required></div>
-              <input v-model.trim="entry.standard" aria-label="完成标准" required>
-              <p v-if="entry.reason">{{ entry.difficulty }} · {{ entry.reason }}</p>
-              <button type="button" @click="draft.tasks.splice(index, 1)">移除</button>
-            </div>
-            <button type="button" @click="draft.tasks.push({ title: '', date: day, minutes: 15, standard: '', kind: 'reading' })">添加任务</button>
-            <button :disabled="busy">确认草案</button>
-          </form>
-          <section v-if="review" class="resource">
-            <h3>日结</h3>
-            <p>剩余 {{ review.remaining }} 分钟，后续可用 {{ review.budget }} 分钟<span v-if="review.deficit">，缺口 {{ review.deficit }} 分钟</span>。</p>
-            <p v-for="load in review.overloads" :key="load.date">{{ load.date }} 超出 {{ load.deficit }} 分钟</p>
-            <p v-if="review.blocked">还有任务受阻。</p>
-            <p v-if="review.advice" class="advice">{{ review.advice }}</p>
-            <div v-for="item in review.backlog" :key="item.id" class="row">
-              <label>为「{{ item.title }}」选择新日期 <input v-model="reschedule[item.id]" type="date"></label>
-            </div>
-            <label>目标截止日 <input v-model="revisedDeadline" type="date"></label>
-            <div class="row"><button :disabled="busy" @click="run(() => closeDay(true, true))">请求调整建议</button><button :disabled="busy" @click="run(() => finishDay(true))">确认调整并备料</button><button :disabled="busy" @click="run(() => finishDay(false))">保留安排并备料</button></div>
-          </section>
-        </section>
-      </div>
-    </template>
   </main>
+
+  <div v-else class="shell" @keydown.esc="menuOpen = false; if (!busy) { editor = undefined; active = undefined }">
+    <aside class="sidebar" :inert="!!(editor || active)">
+      <div class="brand"><span class="brandmark">◈</span> Pathless</div>
+      <div class="add-wrap">
+        <button class="primary add" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen"><span>＋</span> 添加</button>
+        <div v-if="menuOpen" class="add-menu">
+          <button @click="startEditor('new')">新建计划</button>
+          <button :disabled="!goals.some(goal => !goal.archived)" @click="startEditor('supplement')">补充已有计划</button>
+        </div>
+      </div>
+      <nav aria-label="待办导航">
+        <button class="nav-item" :class="{ selected: page === 'today' }" @click="page = 'today'; filter = 'open'"><span class="nav-icon" aria-hidden="true">◫</span>今日</button>
+        <div class="nav-heading">已有计划</div>
+        <button v-for="goal in goals.filter(goal => !goal.archived)" :key="goal.id" class="nav-item" :class="{ selected: page === 'plan' && activeGoal === goal.id }" :title="goal.title" :disabled="busy" @click="run(() => openPlan(goal.id))"><span class="plan-dot"></span><span class="truncate">{{ goal.title }}</span></button>
+        <p v-if="!goals.some(goal => !goal.archived)" class="muted nav-empty">暂无计划</p>
+      </nav>
+      <div class="person">
+        <button class="nav-item" :aria-expanded="personOpen" @click="personOpen = !personOpen"><span aria-hidden="true">◉</span>个人中心</button>
+        <button v-if="personOpen" class="nav-item" :disabled="busy" @click="run(logout)">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="workspace" :inert="!!(editor || active)">
+      <header class="workspace-head">
+        <div><p class="eyebrow">{{ page === 'today' ? displayDate : '计划明细' }}</p><h1>{{ page === 'today' ? '今日待办' : selected?.title }}</h1></div>
+        <DateField v-if="page === 'today'" :model-value="day" label="执行日" :disabled="busy" @update:model-value="day = $event; run(refresh)" />
+        <button v-else class="secondary" @click="startEditor('supplement')">＋ 补充计划</button>
+      </header>
+      <p v-if="error && !editor && !active" class="notice error" role="alert">{{ error }}</p>
+      <p v-if="message && !editor && !active" class="notice" role="status">{{ message }}</p>
+
+      <section v-if="page === 'today'" class="summary" aria-label="当天任务统计">
+        <div class="summary-left">
+          <div class="metrics">
+            <button :class="{ metricActive: filter === 'all' }" @click="filter = 'all'"><span>当天任务</span><strong>{{ onDate.length }}</strong></button>
+            <button :class="{ metricActive: filter === 'done' }" @click="filter = 'done'"><span>已完成</span><strong>{{ completed }}</strong></button>
+            <button :class="{ metricActive: filter === 'blocked' }" @click="filter = 'blocked'"><span>受阻</span><strong>{{ blockers }}</strong></button>
+          </div>
+          <div class="progress"><progress :value="percentage" max="100" aria-label="完成进度"></progress><b>{{ percentage }}%</b></div>
+        </div>
+      </section>
+      <section v-else-if="selected" class="panel overview">
+        <p>{{ selected.outcome }}</p>
+        <p v-if="selected.route">{{ selected.route }}</p>
+        <p class="muted">截止 {{ selected.deadline }} · 每日预算 {{ selected.minutes }} 分钟</p>
+        <ul v-if="selected.supplements?.length"><li v-for="(item, index) in selected.supplements" :key="index">{{ item }}</li></ul>
+        <button class="secondary" :disabled="busy" @click="run(() => closeDay())">查看日结</button>
+        <section v-if="review" class="resource">
+          <h3>日结</h3>
+          <p>剩余 {{ review.remaining }} 分钟，后续可用 {{ review.budget }} 分钟<span v-if="review.deficit">，缺口 {{ review.deficit }} 分钟</span>。</p>
+          <p v-if="review.advice" class="lines">{{ review.advice }}</p>
+          <label v-for="item in review.backlog" :key="item.id">调整「{{ item.title }}」<DateField :model-value="reschedule[item.id] || day" label="新安排日期" @update:model-value="reschedule[item.id] = $event" /></label>
+          <label>目标截止日<DateField v-model="revisedDeadline" label="目标截止日" /></label>
+          <div class="row"><button class="secondary" :disabled="busy" @click="run(() => closeDay(true, true))">请求建议</button><button class="primary" :disabled="busy" @click="run(() => finishDay(true))">确认调整</button><button class="secondary" :disabled="busy" @click="run(() => finishDay(false))">保留安排</button></div>
+        </section>
+      </section>
+
+      <div class="list-head">
+        <div><h2>{{ page === 'plan' ? '计划任务' : { open: '待完成任务', all: '所有任务', done: '已完成任务', blocked: '受阻任务' }[filter] }}</h2><p v-if="page === 'today' && pendingDescription && ['open', 'all'].includes(filter)" class="muted">另含 {{ pendingDescription }} 项逾期任务</p></div>
+        <button v-if="page === 'today' && filter !== 'open'" class="text-button" @click="filter = 'open'">返回待完成</button>
+      </div>
+      <section v-if="visibleTasks.length" class="task-grid" aria-label="任务卡片">
+        <article v-for="task in visibleTasks" :key="task.id" class="task-card">
+          <div class="task-meta"><span class="task-plan"><i></i>{{ planLabel(task.goalId) }}</span><span class="status" :class="{ ready: task.packReady && !task.done, done: task.done, blocked: task.outcome === 'blocked' }">{{ stateLabel(task) }}</span></div>
+          <h3>{{ task.title }}</h3>
+          <p v-if="task.links?.length" class="card-links"><a :href="task.links[0]" :title="task.links[0]" target="_blank" rel="noopener noreferrer">打开链接 ↗</a><span v-if="task.links.length > 1">另有 {{ task.links.length - 1 }} 条</span></p>
+          <p v-if="task.standard" class="criterion">{{ task.standard }}</p>
+          <div class="task-bottom"><span><template v-if="task.minutes">{{ task.minutes }} 分钟</template><template v-if="task.minutes && task.date && (page === 'plan' || task.date !== day)"> · </template><template v-if="task.date && (page === 'plan' || task.date !== day)">{{ task.date }}</template></span><button class="start" :disabled="busy" @click="run(() => selectTask(task))">{{ task.done ? '查看记录' : '开始任务' }} <span aria-hidden="true">→</span></button></div>
+        </article>
+      </section>
+      <div v-else class="empty"><strong>{{ page === 'today' && filter === 'open' ? '没有待完成的任务' : '当前没有任务' }}</strong><button v-if="!goals.length" class="secondary" @click="startEditor('new')">新建计划</button></div>
+
+      <details v-if="page === 'today'" class="quick">
+        <summary>添加想做的事</summary>
+        <form class="stack" @submit.prevent="run(addQuick)">
+          <label>想做的事<input v-model.trim="quick" required></label>
+          <div>安排日期 <DateField v-model="quickDate" label="安排日期" /></div>
+          <label>待办链接<textarea v-model="quickLinks" rows="2" placeholder="每行一个 HTTP 或 HTTPS 链接"></textarea></label>
+          <button class="secondary" :disabled="busy">添加</button>
+        </form>
+      </details>
+    </main>
+
+    <div v-if="editor || active" class="scrim" :class="{ centered: !editor }" @click.self="if (!busy) { editor = undefined; active = undefined }">
+      <PlanEditor v-if="editor" :mode="editor" :goals="goals.filter(goal => !goal.archived)" :current-id="activeGoal" :today="today"
+        :preview="getProposal" :confirm="applyProposal" @close="editor = undefined" @busy="busy = $event" />
+      <TaskDetail v-else-if="active" :key="active.id" v-model:moved-date="newTaskDate" v-model:confirmed="selfConfirmed"
+        :task="active" :name="activeName" :busy="busy" :error="error" :message="message" :pack="pack"
+        :assessment="assessment" :history="history" :elapsed="elapsed" :form="result"
+        @close="active = undefined" @move="run(moveTask)" @assess="run(evaluateTask)" @invalidate="assessment = undefined; selfConfirmed = false"
+        @save="run(saveActivity)" @prepare="run(() => prepare({ taskId: active?.id }))" @copy="run(copyTemplate)"
+        @agent="run(sendTemplate)" @feedback="run(() => startTask($event))" />
+    </div>
+  </div>
 </template>
 
-<style>
-:root { font: 16px/1.55 'Segoe UI', 'Microsoft YaHei', sans-serif; background: #f2f1ed; color: #222923; }
-* { box-sizing: border-box; }
-body { margin: 0; }
-main { max-width: 1120px; margin: auto; padding: 32px 20px; }
-header, .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-header { justify-content: space-between; margin-bottom: 18px; border-bottom: 1px solid #d6d8cd; }
-h1 { font-size: 30px; letter-spacing: -.04em; }
-h2 { font-size: 21px; margin-top: 0; }
-h3 { font-size: 17px; }
-.layout { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(300px, 1.3fr); gap: 18px; align-items: start; }
-.wide { grid-column: 1 / -1; }
-.card { background: #fffdf8; border: 1px solid #d6d8cd; border-radius: 12px; padding: 20px; }
-form, label { display: grid; gap: 8px; }
-form { margin: 12px 0; justify-items: start; }
-label { color: #485348; font-size: 14px; }
-input, textarea, select, button { color: inherit; font: inherit; padding: 7px 10px; border: 1px solid #aab2a3; border-radius: 6px; background: #fff; max-width: 100%; }
-input[type='number'] { width: 110px; }
-button { background: #245940; border-color: #245940; color: #fff; cursor: pointer; }
-button:disabled { opacity: .65; cursor: wait; }
-.tasks { list-style: none; padding: 0; }
-.task { background: transparent; color: #222923; width: 100%; text-align: left; display: grid; gap: 2px; border-color: #d6d8cd; margin-bottom: 8px; }
-.task.current { border-color: #397557; background: #e8f2e7; }
-.task span, .muted { color: #526154; font-size: 14px; }
-.error { color: #9d291f; }
-.resource { margin: 12px 0; padding: 12px; background: #f0f4ec; border-radius: 8px; }
-.advice, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.actions { margin: 12px 0; }
-@media (max-width: 670px) { .layout { grid-template-columns: minmax(0, 1fr); } }
-</style>
+<style src="./workbench.css"></style>

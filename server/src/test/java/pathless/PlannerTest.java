@@ -103,6 +103,32 @@ class PlannerTest {
         assertEquals(pack, planner.read("tasks", taskId, "pack", null));
     }
 
+    @Test
+    void confirmsOnlyChosenAbilitiesAndTheirLinks() throws Exception {
+        when(model.ask(anyString(), any())).thenReturn(json.readTree("""
+            {"title":"Go", "route":"练习查找", "tasks":[
+              {"title":"保留","date":"%s","minutes":15,"standard":["覆盖空数组"],"firstStep":"打开练习","exercise":"实现二分"},
+              {"title":"跳过","date":"%s","minutes":15,"standard":"检查边界","firstStep":"阅读示例","exercise":"补用例"}
+            ]}
+            """.formatted(today, today)));
+        var preview = submit("plans", "preview", null, Map.of("idea", "学 Go", "links", List.of("https://go.dev/")));
+        assertTrue(((List<?>) planner.read("goals", null, null, null)).isEmpty());
+        var accepted = submit("plans", "confirm", null, Map.of("previewId", preview.get("id"), "selections",
+            List.of(Map.of("index", 0, "title", "改后的能力", "links", List.of("https://go.dev/tour/")))));
+        var overview = (Map<?, ?>) planner.read("goals", accepted.get("id").toString(), "overview", null);
+        var tasks = (List<?>) overview.get("tasks");
+        assertEquals(1, tasks.size());
+        var task = (Map<?, ?>) tasks.getFirst();
+        assertEquals("改后的能力", task.get("title"));
+        assertEquals(List.of("https://go.dev/tour/", "https://go.dev/"), task.get("links"));
+        assertEquals(true, task.get("packReady"));
+        assertEquals(today.toString(), task.get("date"));
+        var action = submit("tasks", task.get("id").toString(), "activities", Map.of("date", today.toString(),
+            "outcome", "partial", "minutes", 10, "feeling", "difficult"));
+        assertEquals("difficult", action.get("feeling"));
+        assertEquals(15, action.get("remaining"));
+    }
+
     private Map<String, Object> goal(int minutes, int unplanned) {
         return submit("goals", null, null, Map.of("title", "Go 目标", "minutes", minutes, "outcome", "统计行数",
             "foundation", "基础语法", "start", today.toString(), "deadline", today.plusDays(1).toString(),

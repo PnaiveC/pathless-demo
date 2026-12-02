@@ -51,10 +51,14 @@ const server = createServer(async (request, response) => {
   response.setHeader('Access-Control-Allow-Origin', origin)
   response.setHeader('Vary', 'Origin')
   if (request.method === 'OPTIONS') {
-    response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+    response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
     response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
     response.setHeader('Access-Control-Allow-Private-Network', 'true')
     reply(response, 200, '')
+    return
+  }
+  if (request.method === 'GET' && request.url === '/status') {
+    reply(response, 200, { status: 'ready' })
     return
   }
   if (request.method !== 'POST' ||

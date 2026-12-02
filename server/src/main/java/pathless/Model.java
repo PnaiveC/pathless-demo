@@ -21,9 +21,19 @@ class Model {
     Model(ObjectMapper json, @Value("${pathless.model-url}") String url,
           @Value("${pathless.model-key}") String key, @Value("${pathless.model-name}") String name) {
         this.json = json;
-        this.url = url;
+        this.url = completionsUrl(url);
         this.key = key;
         this.name = name;
+    }
+
+    private static String completionsUrl(String configured) {
+        if (configured.isBlank()) return configured;
+        var uri = URI.create(configured.strip());
+        String path = uri.getPath();
+        if (uri.getRawQuery() != null || uri.getRawFragment() != null) return configured;
+        if (path == null || path.isEmpty() || path.equals("/")) return configured.replaceAll("/+$", "") + "/v1/chat/completions";
+        if (path.equals("/v1") || path.equals("/v1/")) return configured.replaceAll("/+$", "") + "/chat/completions";
+        return configured;
     }
 
     JsonNode ask(String instructions, Object input) {

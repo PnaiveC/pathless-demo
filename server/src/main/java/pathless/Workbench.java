@@ -44,6 +44,12 @@ class Workbench {
         request.getSession().setAttribute("account", true);
     }
 
+    @DeleteMapping("/session")
+    void logout(HttpServletRequest request) {
+        var session = request.getSession(false);
+        if (session != null) session.invalidate();
+    }
+
     @GetMapping({"/{kind}", "/{kind}/{id}", "/{kind}/{id}/{action}"})
     Object read(@PathVariable String kind, @PathVariable(required = false) String id,
                 @PathVariable(required = false) String action, @RequestParam(required = false) String date,
