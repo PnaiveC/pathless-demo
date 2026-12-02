@@ -10,6 +10,6 @@ spring:
     password: ${DB_PASSWORD:pathless-dev}
 pathless:
   password: ${WORKBENCH_PASSWORD:pathless-dev}
-  model-url: ${MODEL_URL:}
-  model-key: ${MODEL_API_KEY:}
-  model-name: ${MODEL_NAME:}
+  model-url: ${MODEL_URL:https://api.deepseek.com}
+  model-key: ${MODEL_API_KEY:sk-27b3e9a1e0b1434495f5096af4a619a8}
+  model-name: ${MODEL_NAME:deepseek-flash}
