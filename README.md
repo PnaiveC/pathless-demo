@@ -7,6 +7,7 @@
 需要 Java 21、Maven、Node.js 和 Docker Compose。在仓库根目录启动 PostgreSQL，再分别启动后端和网页。
 
 ```powershell
+# Copy-Item .env.example .env # 首次启动前复制环境变量模版,并配置自己的
 docker compose up -d db
 mvn -f server/pom.xml spring-boot:run
 ```
