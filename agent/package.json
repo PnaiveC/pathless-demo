@@ -1,0 +1,15 @@
+{
+  "name": "pathless-agent",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test core.test.cjs",
+    "package:win": "electron-packager . PathlessAgent --platform=win32 --arch=x64 --out=dist --overwrite --ignore=core.test.cjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "19.0.1",
+    "electron": "40.8.0"
+  }
+}

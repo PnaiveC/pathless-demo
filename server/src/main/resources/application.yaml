@@ -1,0 +1,15 @@
+server:
+  address: 127.0.0.1
+  port: ${SERVER_PORT:8080}
+  error:
+    include-message: always
+spring:
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:${DB_PORT:5432}/${DB_NAME:pathless}
+    username: pathless
+    password: ${DB_PASSWORD:pathless-dev}
+pathless:
+  password: ${WORKBENCH_PASSWORD:pathless-dev}
+  model-url: ${MODEL_URL:}
+  model-key: ${MODEL_API_KEY:}
+  model-name: ${MODEL_NAME:}

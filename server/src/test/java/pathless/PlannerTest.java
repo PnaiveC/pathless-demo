@@ -1,0 +1,116 @@
+package pathless;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.*;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.web.server.ResponseStatusException;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class PlannerTest {
+    private final ObjectMapper json = new ObjectMapper();
+    private final Model model = mock(Model.class);
+    private final LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+    private Planner planner;
+
+    @BeforeEach
+    void useInMemoryRecords() {
+        var data = new HashMap<String, TreeMap<String, String>>();
+        Records records = mock(Records.class);
+        when(records.get(anyString(), anyString())).thenAnswer(call ->
+            data.getOrDefault(call.getArgument(0), new TreeMap<>()).get(call.getArgument(1)));
+        when(records.list(anyString())).thenAnswer(call ->
+            new ArrayList<>(data.getOrDefault(call.getArgument(0), new TreeMap<>()).values()));
+        doAnswer(call -> {
+            data.computeIfAbsent(call.getArgument(0), kind -> new TreeMap<>()).put(call.getArgument(1), call.getArgument(2));
+            return null;
+        }).when(records).put(anyString(), anyString(), anyString());
+        planner = new Planner(records, json, model);
+    }
+
+    @Test
+    void recordsActivityOnceAndPreservesOriginalEstimateOnReschedule() {
+        var goal = goal(45, 0);
+        var task = submit("tasks", null, null, Map.of("title", "Go 练习", "goalId", goal.get("id"),
+            "baseRevision", goal.get("revision"), "date", today.toString(), "minutes", 40, "standard", "通过样例"));
+        String taskId = task.get("id").toString();
+        String operation = UUID.randomUUID().toString();
+        var partial = Map.<String, Object>of("date", today.toString(), "outcome", "partial",
+            "minutes", 15, "remaining", 20, "notes", "空文件待验证");
+        var first = planner.write(operation, "POST", "tasks", taskId, "activities", partial);
+        assertEquals(first, planner.write(operation, "POST", "tasks", taskId, "activities", partial));
+        submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 20));
+        submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "practice", "minutes", 10));
+        var history = (List<?>) planner.read("tasks", taskId, "activities", null);
+        assertEquals(3, history.size());
+        assertEquals(40, ((Map<?, ?>) history.get(1)).get("estimate"));
+        var actual = (Map<?, ?>) planner.read("tasks", taskId, null, null);
+        assertEquals(today.toString(), actual.get("completedOn"));
+        assertEquals(0, actual.get("remaining"));
+    }
+
+    @Test
+    void modelDraftDoesNotWriteTasksAndBudgetMustPassBeforeConfirmation() throws Exception {
+        var goal = goal(30, 0);
+        String id = goal.get("id").toString();
+        when(model.ask(anyString(), any())).thenReturn(json.readTree("""
+            {"tasks":[{"title":"验证 Go 命令","date":"%s","minutes":45,"standard":"输出行数"}]}
+            """.formatted(today)));
+        var draft = submit("goals", id, "drafts", Map.of("date", today.toString()));
+        assertEquals(0, ((List<?>) planner.read("tasks", null, null, today.toString())).size());
+        var overload = (Map<?, ?>) ((List<?>) draft.get("overloads")).getFirst();
+        assertEquals(15, overload.get("deficit"));
+        assertEquals(422, assertThrows(ResponseStatusException.class,
+            () -> submit("goals", id, "changes", draft)).getStatusCode().value());
+        var edited = Map.<String, Object>of("baseRevision", goal.get("revision"),
+            "tasks", List.of(Map.of("title", "验证 Go 命令", "date", today.toString(), "minutes", 30, "standard", "输出行数")));
+        submit("goals", id, "changes", edited);
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+            () -> submit("goals", id, "changes", edited)).getStatusCode().value());
+    }
+
+    @Test
+    void changedDateReusesMaterialsAndReviewDoesNotMoveTasks() throws Exception {
+        var goal = goal(25, 15);
+        String id = goal.get("id").toString();
+        var task = submit("tasks", null, null, Map.of("title", "Go 练习", "goalId", id, "baseRevision", goal.get("revision"),
+            "date", today.toString(), "minutes", 25, "standard", "输出行数", "kind", "coding", "needsTemplate", true));
+        String taskId = task.get("id").toString();
+        planner.write(UUID.randomUUID().toString(), "POST", "packs", "prepare", null, Map.of("taskId", taskId));
+        var pack = planner.read("tasks", taskId, "pack", null);
+        submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "partial",
+            "minutes", 15, "remaining", 30, "notes", "空文件待验证"));
+        var comparison = submit("goals", id, "reviews", Map.of("date", today.toString()));
+        assertEquals(20, comparison.get("deficit"));
+        when(model.ask(anyString(), any())).thenReturn(json.readTree("{\"advice\":\"延长目标截止日\"}"));
+        var withSuggestion = Map.<String, Object>of("date", today.toString(), "suggest", true);
+        submit("goals", id, "reviews", withSuggestion);
+        submit("goals", id, "reviews", withSuggestion);
+        verify(model, times(1)).ask(anyString(), any());
+        var before = (Map<?, ?>) planner.read("tasks", taskId, null, null);
+        assertEquals(today.toString(), before.get("date"));
+        submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "partial", "minutes", 5, "remaining", 20, "notes", "已缩小余项"));
+        var current = (Map<?, ?>) planner.read("goals", id, null, null);
+        submit("goals", id, "changes", Map.of("baseRevision", current.get("revision"),
+            "deadline", today.plusDays(2).toString(), "tasks", List.of()));
+        current = (Map<?, ?>) planner.read("goals", id, null, null);
+        planner.write(UUID.randomUUID().toString(), "PATCH", "tasks", taskId, null,
+            Map.of("baseRevision", current.get("revision"), "date", today.plusDays(1).toString(), "minutes", 25));
+        assertEquals(pack, planner.read("tasks", taskId, "pack", null));
+    }
+
+    private Map<String, Object> goal(int minutes, int unplanned) {
+        return submit("goals", null, null, Map.of("title", "Go 目标", "minutes", minutes, "outcome", "统计行数",
+            "foundation", "基础语法", "start", today.toString(), "deadline", today.plusDays(1).toString(),
+            "unplannedMinutes", unplanned));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> submit(String kind, String id, String action, Map<String, Object> body) {
+        return (Map<String, Object>) planner.write(UUID.randomUUID().toString(), "POST", kind, id, action, body);
+    }
+}
