@@ -5,7 +5,9 @@ export type Pack = { firstStep: string; exercise: string; standard: string; refe
 export type Worksheet = { title: string; problems: { question: string; solution: string }[] }
 export type DraftTask = Omit<Task, 'id'> & { id?: string; reason?: string; difficulty?: string }
 export type Draft = { baseRevision: number; tasks: DraftTask[]; overloads: { date: string; deficit: number }[] }
-export type Review = { backlog: Task[]; remaining: number; budget: number; deficit: number; blocked: boolean; advice?: string; overloads: { date: string; deficit: number }[] }
+export type RouteChoice = { title: string; approach: string; tradeoff: string }
+export type Adjustment = { baseRevision: number; advice: string; changes: (DraftTask & { withdrawn?: boolean })[]; titles: Record<string, string> }
+export type Review = Partial<Adjustment> & { backlog: Task[]; remaining: number; budget: number; deficit: number; blocked: boolean; advice?: string; overloads: { date: string; deficit: number }[] }
 
 export type Assessment = { id: string; verdict: 'met' | 'partial' | 'insufficient'; reason: string; next: string }
 export type Proposal = { id: string; goal: Goal; route: string; reason: string; tasks: DraftTask[]; overloads: Draft['overloads'] }

@@ -8,7 +8,7 @@ import TaskDetail from './components/TaskDetail.vue'
 import { agentState, clearPairing, localRequest, pairAgent, type AgentState, type LocalMaterial } from './agentClient'
 import { downloadMaterial } from './materialFiles'
 import { dateAfter, splitLinks, todayInShanghai } from './dates'
-import type { Activity, Assessment, Goal, Pack, Proposal, ResultForm, Review, Selection, Task, Worksheet } from './types'
+import type { Activity, Adjustment, Assessment, Goal, Pack, Proposal, ResultForm, Review, RouteChoice, Selection, Task, Worksheet } from './types'
 const today = todayInShanghai()
 const goals = ref<Goal[]>([])
 const tasks = ref<Task[]>([])
@@ -141,6 +141,34 @@ function startEditor(mode: 'new' | 'supplement') {
 
 function getProposal(input: object) {
   return api<Proposal>('/plans/preview', input)
+}
+
+function suggestRoutes(input: object) {
+  return api<{ choices: RouteChoice[] }>('/plans/routes', input)
+}
+
+function getAdjustment(id: string, idea: string) {
+  return api<Adjustment>('/goals/' + id + '/adjustments', { idea })
+}
+
+async function applyAdjustment(id: string, draft: Adjustment, idea = '') {
+  if (!draft.changes.length) return
+  await api('/goals/' + id + '/changes', {
+    baseRevision: draft.baseRevision, tasks: draft.changes, reason: draft.advice,
+    ...(idea ? { supplement: idea } : {}),
+  })
+  editor.value = undefined
+  review.value = undefined
+  await refresh()
+  await prepare({ goalId: id, date: day.value })
+  message.value = '已应用计划变更'
+}
+
+function applyReview() {
+  const draft = review.value
+  if (!selected.value || !draft?.changes?.length || draft.baseRevision === undefined || !draft.advice || !draft.titles) return
+  return applyAdjustment(selected.value.id, { ...draft, changes: draft.changes, baseRevision: draft.baseRevision,
+    advice: draft.advice, titles: draft.titles })
 }
 
 async function applyProposal(previewId: string, selections: Selection[]) {
@@ -556,7 +584,7 @@ onUnmounted(() => {
         <button class="primary add" :aria-expanded="menuOpen" @click="personOpen = false; menuOpen = !menuOpen"><span>＋</span> 添加</button>
         <div v-if="menuOpen" class="add-menu">
           <button @click="startEditor('new')">新建计划</button>
-          <button :disabled="!goals.some(goal => !goal.archived)" @click="startEditor('supplement')">补充已有计划</button>
+          <button :disabled="!goals.some(goal => !goal.archived)" @click="startEditor('supplement')">调整已有计划</button>
           <button @click="menuOpen = false; quickOpen = true">添加想做的事</button>
         </div>
       </div>
@@ -583,7 +611,7 @@ onUnmounted(() => {
       <header class="workspace-head">
         <div><p v-if="page !== 'archive'" class="eyebrow">{{ page === 'today' ? displayDate : '计划明细' }}</p><h1>{{ page === 'today' ? '今日待办' : page === 'archive' ? '完成归档' : selected?.title }}</h1></div>
         <DateField v-if="page === 'today'" :model-value="day" label="执行日" :disabled="busy" @update:model-value="day = $event; run(refresh)" />
-        <button v-else-if="page === 'plan'" class="secondary" @click="startEditor('supplement')">＋ 补充计划</button>
+        <button v-else-if="page === 'plan'" class="secondary" @click="startEditor('supplement')">调整计划</button>
         <div v-else class="row">
           <label>完成月份 <input v-model="archiveMonth" type="month" :disabled="busy" @change="archiveMonth ||= today.slice(0, 7); run(openArchive)"></label>
           <label>计划 <select v-model="archivePlan" aria-label="筛选计划"><option value="">全部</option><option value="independent">独立任务</option><option v-for="goal in goals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
@@ -614,6 +642,12 @@ onUnmounted(() => {
           <h3>日结</h3>
           <p>剩余 {{ review.remaining }} 分钟，后续可用 {{ review.budget }} 分钟<span v-if="review.deficit">，缺口 {{ review.deficit }} 分钟</span>。</p>
           <p v-if="review.advice" class="lines">{{ review.advice }}</p>
+          <template v-if="review.changes?.length">
+            <ul><li v-for="(edit, index) in review.changes" :key="index">
+              {{ edit.id ? (edit.withdrawn ? '移除 ' : '改期 ') + review.titles?.[edit.id] : '新增 ' + edit.title }}<template v-if="edit.date"> · {{ edit.date }}</template>
+            </li></ul>
+            <button class="primary" :disabled="busy" @click="run(async () => { await applyReview() })">应用建议变更</button>
+          </template>
           <label v-for="item in review.backlog" :key="item.id">调整「{{ item.title }}」<DateField :model-value="reschedule[item.id] || day" label="新安排日期" @update:model-value="reschedule[item.id] = $event" /></label>
           <label>目标截止日<DateField v-model="revisedDeadline" label="目标截止日" /></label>
           <div class="row"><button class="secondary" :disabled="busy" @click="run(() => closeDay(true, true))">请求建议</button><button class="primary" :disabled="busy" @click="run(() => finishDay(true))">确认调整</button><button class="secondary" :disabled="busy" @click="run(() => finishDay(false))">保留安排</button></div>
@@ -672,6 +706,7 @@ onUnmounted(() => {
 
     <div v-if="overlayOpen" ref="overlay" class="scrim" @click.self="dismissOverlay" @keydown.tab="containTab">
       <PlanEditor v-if="editor" :mode="editor" :goals="goals.filter(goal => !goal.archived)" :current-id="activeGoal" :today="today"
+        :suggest-routes="suggestRoutes" :adjust="getAdjustment" :apply-adjustment="applyAdjustment"
         :preview="getProposal" :confirm="applyProposal" @close="editor = undefined" @busy="busy = $event" />
       <TaskDetail v-else-if="active" :key="active.id" v-model:moved-date="newTaskDate" v-model:confirmed="selfConfirmed"
         :task="active" :name="activeName" :busy="busy" :error="error" :message="message" :pack="pack"
@@ -698,7 +733,7 @@ onUnmounted(() => {
         <p v-if="error" class="notice error" role="alert">{{ error }}</p>
         <form class="row" @submit.prevent="run(postpone)">
           <DateField v-model="postponeDate" label="新日期" />
-          <button class="primary" :disabled="busy || postponeDate <= (postponeTask.date || today)">确认推迟</button>
+          <button class="primary" :disabled="busy || postponeDate <= (postponeTask.date && postponeTask.date > today ? postponeTask.date : today)">确认推迟</button>
         </form>
       </section>
       <section v-else-if="removing" class="sheet" role="dialog" aria-modal="true" aria-labelledby="remove-title">
