@@ -26,12 +26,20 @@ const agentAction = ref<'open' | 'worksheet' | 'link'>()
 const filter = ref<'open' | 'all' | 'done' | 'blocked'>('open')
 const menuOpen = ref(false)
 const personOpen = ref(false)
+const goalActions = ref('')
 const editor = ref<'new' | 'supplement'>()
 const quickOpen = ref(false)
 const preferencesOpen = ref(false)
 const postponeTask = ref<Task>()
 const postponeDate = ref(today)
-const removing = ref<'delete' | 'reset'>()
+type Removal = { mode: 'delete' | 'reset' | 'resetPlans' } | { mode: 'deletePlan'; goal: Goal }
+const removing = ref<Removal>()
+const removalLabels = {
+  delete: { title: '删除所选任务', confirm: '确认删除' },
+  deletePlan: { title: '删除计划', confirm: '确认删除' },
+  resetPlans: { title: '是否重置当前所有计划？', confirm: '是，重置计划' },
+  reset: { title: '重置工作台', confirm: '确认重置' },
+}
 const selecting = ref(false)
 const checkedTasks = ref<string[]>([])
 const canUndo = ref(false)
@@ -112,19 +120,34 @@ async function postpone() {
   message.value = '已推迟到 ' + postponeDate.value
 }
 
-async function removeTasks(mode: 'cancel' | 'delete' | 'reset', taskIds: string[] = []) {
-  const change = await api<{ tasks: number; goals: number }>('/workspace/remove', { mode, taskIds, confirmed: mode === 'reset' })
+async function removeRecords(mode: 'cancel' | Removal['mode'], taskIds: string[] = [], goalId?: string) {
+  const change = await api<{ tasks: number; goals: number }>('/workspace/remove', { mode, taskIds, goalId, confirmed: mode !== 'cancel' })
   removing.value = undefined
   preferencesOpen.value = false
   stopSelection()
-  if (mode === 'reset') {
+  if (mode === 'reset' || mode === 'resetPlans' || goalId === activeGoal.value) {
     page.value = 'today'
     activeGoal.value = ''
     filter.value = 'open'
+    review.value = undefined
   }
+  if (mode === 'resetPlans' || mode === 'reset' || goalId === archivePlan.value) archivePlan.value = ''
   await refresh()
   if (page.value === 'archive') await openArchive()
-  message.value = mode === 'reset' ? '工作台已重置' : mode === 'cancel' ? '已取消待办' : `已删除 ${change.tasks} 项任务`
+  message.value = {
+    reset: '工作台已重置',
+    resetPlans: `已重置 ${change.goals} 个计划`,
+    deletePlan: '已删除计划',
+    cancel: '已取消待办',
+    delete: `已删除 ${change.tasks} 项任务`,
+  }[mode]
+}
+
+async function confirmRemoval() {
+  const request = removing.value
+  if (!request) return
+  await removeRecords(request.mode, request.mode === 'delete' ? checkedTasks.value : [],
+    request.mode === 'deletePlan' ? request.goal.id : undefined)
 }
 
 async function undoRemoval() {
@@ -296,6 +319,11 @@ async function refresh() {
   canUndo.value = undo.available
   goals.value = loadedGoals
   tasks.value = loadedTasks
+  if (activeGoal.value && !loadedGoals.some(goal => goal.id === activeGoal.value && !goal.archived)) {
+    activeGoal.value = ''
+    if (page.value === 'plan') page.value = 'today'
+    changeGoal()
+  }
   if (page.value === 'plan' && activeGoal.value) {
     planTasks.value = (await api<{ tasks: Task[] }>('/goals/' + activeGoal.value + '/overview')).tasks
   }
@@ -538,23 +566,52 @@ function dismissOverlay() {
   postponeTask.value = undefined
   removing.value = undefined
 }
+
+function closeMenus() {
+  menuOpen.value = false
+  personOpen.value = false
+  goalActions.value = ''
+}
+
+function escapeShell() {
+  if (goalActions.value) {
+    document.querySelector<HTMLElement>('.plan-actions[aria-expanded="true"]')?.focus()
+  }
+  closeMenus()
+  dismissOverlay()
+}
+
+function focusOverlay() {
+  const target = overlay.value?.querySelector<HTMLElement>('[role="dialog"]')
+  target?.setAttribute('tabindex', '-1')
+  target?.focus({ preventScroll: true })
+}
+
+async function requestReset(mode: 'reset' | 'resetPlans') {
+  preferencesOpen.value = false
+  removing.value = { mode }
+  error.value = ''
+  await nextTick()
+  focusOverlay()
+}
+
 let opener: HTMLElement | null = null
 let openerFallback: HTMLElement | null = null
 watch(overlayOpen, async open => {
   if (open) {
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     openerFallback = opener?.closest('.add-menu') ? document.querySelector('.add-wrap > button') :
-      opener?.closest('.profile-menu') ? document.querySelector('.profile-trigger') : null
+      opener?.closest('.profile-menu') ? document.querySelector('.profile-trigger') :
+      opener?.closest('.plan-entry')?.querySelector('.plan-actions') ?? null
     document.body.classList.add('dialog-open')
     await nextTick()
-    const target = overlay.value?.querySelector<HTMLElement>('[role="dialog"]')
-    target?.setAttribute('tabindex', '-1')
-    target?.focus({ preventScroll: true })
+    focusOverlay()
   } else {
     document.body.classList.remove('dialog-open')
     await nextTick()
     const restore = opener?.isConnected && opener.getClientRects().length ? opener : openerFallback
-    restore?.focus({ preventScroll: true })
+    const target = restore?.isConnected ? restore : document.querySelector<HTMLElement>('.today-nav')
+    target?.focus({ preventScroll: true })
   }
 })
 function containTab(event: KeyboardEvent) {
@@ -591,11 +648,11 @@ onUnmounted(() => {
   </main>
   <SignIn v-else-if="login" v-model="password" :busy="busy" :error="error" @submit="run(signIn)" />
 
-  <div v-else class="shell" @click="menuOpen = false; personOpen = false" @keydown.esc="menuOpen = false; personOpen = false; dismissOverlay()">
+  <div v-else class="shell" @click="closeMenus" @keydown.esc="escapeShell">
     <aside class="sidebar" :inert="overlayOpen">
       <div class="brand"><span class="brandmark">◈</span> Pathless</div>
       <div class="add-wrap" @click.stop>
-        <button class="primary add" :aria-expanded="menuOpen" @click="personOpen = false; menuOpen = !menuOpen"><span>＋</span> 添加</button>
+        <button class="primary add" :aria-expanded="menuOpen" @click="personOpen = false; goalActions = ''; menuOpen = !menuOpen"><span aria-hidden="true">＋</span> 添加</button>
         <div v-if="menuOpen" class="add-menu">
           <button @click="startEditor('new')">新建计划</button>
           <button :disabled="!goals.some(goal => !goal.archived)" @click="startEditor('supplement')">调整已有计划</button>
@@ -603,17 +660,24 @@ onUnmounted(() => {
         </div>
       </div>
       <nav aria-label="待办导航">
-        <button class="nav-item" :class="{ selected: page === 'today' }" @click="page = 'today'; filter = 'open'"><span class="nav-icon" aria-hidden="true">◫</span>今日</button>
+        <button class="nav-item today-nav" :class="{ selected: page === 'today' }" @click="page = 'today'; filter = 'open'"><span class="nav-icon" aria-hidden="true">◫</span>今日</button>
         <button class="nav-item" :class="{ selected: page === 'archive' }" :disabled="busy" @click="run(openArchive)">完成归档</button>
         <div class="nav-heading">已有计划</div>
-        <button v-for="goal in goals.filter(goal => !goal.archived)" :key="goal.id" class="nav-item" :class="{ selected: page === 'plan' && activeGoal === goal.id }" :title="goal.title" :disabled="busy" @click="run(() => openPlan(goal.id))"><span class="plan-dot"></span><span class="truncate">{{ goal.title }}</span></button>
+        <div v-for="goal in goals.filter(goal => !goal.archived)" :key="goal.id" class="plan-entry">
+          <button class="nav-item plan-link" :class="{ selected: page === 'plan' && activeGoal === goal.id }" :title="goal.title" :disabled="busy" @click="run(() => openPlan(goal.id))"><span class="plan-dot" aria-hidden="true"></span><span class="truncate">{{ goal.title }}</span></button>
+          <button class="nav-item plan-actions" :aria-label="'更多操作：' + goal.title" :aria-expanded="goalActions === goal.id"
+            :aria-controls="'plan-actions-' + goal.id" :disabled="busy" @click.stop="menuOpen = false; personOpen = false; goalActions = goalActions === goal.id ? '' : goal.id"><span aria-hidden="true">•••</span></button>
+          <ul v-show="goalActions === goal.id" :id="'plan-actions-' + goal.id" class="plan-action-list">
+            <li><button class="nav-item" :disabled="busy" @click.stop="error = ''; removing = { mode: 'deletePlan', goal }; goalActions = ''">删除计划</button></li>
+          </ul>
+        </div>
         <p v-if="!goals.some(goal => !goal.archived)" class="muted nav-empty">暂无计划</p>
       </nav>
       <div class="person" @click.stop>
         <button class="nav-item agent-link" :disabled="busy" @click="personOpen = false; run(connectAgent)">
           <span class="connection-dot" :data-state="connection" aria-hidden="true"></span><span role="status">{{ connectionLabels[connection] }}</span>
         </button>
-        <button class="nav-item profile-trigger" aria-controls="profile-menu" :aria-expanded="personOpen" @click="menuOpen = false; personOpen = !personOpen"><span aria-hidden="true">◉</span>个人中心</button>
+        <button class="nav-item profile-trigger" aria-controls="profile-menu" :aria-expanded="personOpen" @click="menuOpen = false; goalActions = ''; personOpen = !personOpen"><span aria-hidden="true">◉</span>个人中心</button>
         <div id="profile-menu" v-show="personOpen" class="profile-menu">
           <button class="nav-item" @click="preferencesOpen = true; personOpen = false">设置 <span aria-hidden="true">›</span></button>
           <button class="nav-item" :disabled="busy" @click="run(logout)">退出登录</button>
@@ -678,7 +742,7 @@ onUnmounted(() => {
           <button class="primary" :disabled="busy" @click="run(() => selectTask(nextTask!))">开始任务 <span aria-hidden="true">→</span></button>
           <details><summary>更多操作</summary><div class="row">
             <button class="text-button" :disabled="busy" @click="choosePostponement(nextTask!)">推迟</button>
-            <button class="text-button" :disabled="busy" @click="run(() => removeTasks('cancel', [nextTask!.id]))">取消任务</button>
+            <button class="text-button" :disabled="busy" @click="run(() => removeRecords('cancel', [nextTask!.id]))">取消任务</button>
           </div></details>
         </div>
       </section>
@@ -688,7 +752,7 @@ onUnmounted(() => {
         <div v-if="visibleTasks.length" class="row">
           <template v-if="selecting">
             <button class="text-button" :disabled="busy" @click="checkedTasks = visibleTasks.map(task => task.id)">全选当前列表</button>
-            <button class="secondary" :disabled="busy || !checkedTasks.length" @click="removing = 'delete'">删除所选（{{ checkedTasks.length }}）</button>
+            <button class="secondary" :disabled="busy || !checkedTasks.length" @click="error = ''; removing = { mode: 'delete' }">删除所选（{{ checkedTasks.length }}）</button>
             <button class="text-button" :disabled="busy" @click="stopSelection">完成选择</button>
           </template>
           <button v-else class="text-button" :disabled="busy" @click="selecting = true">批量管理</button>
@@ -705,7 +769,7 @@ onUnmounted(() => {
           <label v-if="selecting" class="row"><input v-model="checkedTasks" type="checkbox" :value="task.id">选择「{{ task.title }}」</label>
           <details v-else-if="!task.done"><summary>更多操作</summary><div class="row">
             <button class="text-button" :disabled="busy" @click="choosePostponement(task)">推迟</button>
-            <button class="text-button" :disabled="busy" @click="run(() => removeTasks('cancel', [task.id]))">取消任务</button>
+            <button class="text-button" :disabled="busy" @click="run(() => removeRecords('cancel', [task.id]))">取消任务</button>
           </div></details>
           <p v-if="task.links?.length" class="card-links"><a :href="task.links[0]" :title="task.links[0]" target="_blank" rel="noopener noreferrer">打开链接 ↗</a><span v-if="task.links.length > 1">另有 {{ task.links.length - 1 }} 条</span></p>
           <p v-if="task.standard" class="criterion">{{ task.standard }}</p>
@@ -751,19 +815,23 @@ onUnmounted(() => {
         </form>
       </section>
       <section v-else-if="removing" class="sheet" role="dialog" aria-modal="true" aria-labelledby="remove-title">
-        <div class="sheet-head"><h2 id="remove-title">{{ removing === 'reset' ? '重置工作台' : '删除所选任务' }}</h2><button class="close" aria-label="关闭" :disabled="busy" @click="dismissOverlay">×</button></div>
-        <p>{{ removing === 'reset' ? '所有计划及待办将从当前工作台移除，包括已完成任务。' : `将移除所选的 ${checkedTasks.length} 项。关联计划的剩余安排会随之更新。` }}</p>
+        <div class="sheet-head"><h2 id="remove-title">{{ removalLabels[removing.mode].title }}</h2><button class="close" aria-label="关闭" :disabled="busy" @click="dismissOverlay">×</button></div>
+        <p v-if="removing.mode === 'deletePlan'">将移除「{{ removing.goal.title }}」和该计划下的全部待办，包括已完成任务。</p>
+        <p v-else-if="removing.mode === 'resetPlans'">当前所有计划及其待办将被移除。独立待办会保留。</p>
+        <p v-else-if="removing.mode === 'reset'">所有计划及待办将从当前工作台移除，包括独立待办和已完成任务。</p>
+        <p v-else>将移除所选的 {{ checkedTasks.length }} 项。关联计划的剩余安排会随之更新。</p>
         <p>操作保留行动历史和本地文件。可撤销最近一次移除。</p>
         <p v-if="error" class="notice error" role="alert">{{ error }}</p>
         <div class="row">
           <button class="secondary" :disabled="busy" @click="dismissOverlay">返回</button>
-          <button class="primary" :disabled="busy" @click="run(() => removeTasks(removing!, checkedTasks))">{{ removing === 'reset' ? '确认重置' : '确认删除' }}</button>
+          <button class="danger" :disabled="busy" @click="run(confirmRemoval)">{{ removalLabels[removing.mode].confirm }}</button>
         </div>
       </section>
       <section v-else class="sheet" role="dialog" aria-modal="true" aria-labelledby="preferences-title">
         <div class="sheet-head"><h2 id="preferences-title">设置</h2><button class="close" aria-label="关闭" :disabled="busy" @click="dismissOverlay">×</button></div>
         <p>外观跟随系统的浅色或深色模式。</p>
-        <button class="secondary" :disabled="busy" @click="preferencesOpen = false; removing = 'reset'">重置工作台</button>
+        <button class="secondary" :disabled="busy" @click="requestReset('resetPlans')">重置计划</button>
+        <button class="secondary" :disabled="busy" @click="requestReset('reset')">重置工作台（含独立待办）</button>
         <button class="secondary agent-link" :disabled="busy" @click="run(connectAgent)">{{ connectionLabels[connection] }}</button>
         <p v-if="error" class="notice error" role="alert">{{ error }}</p>
         <p v-if="message" class="notice" role="status">{{ message }}</p>

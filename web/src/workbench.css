@@ -35,6 +35,13 @@ pre,.lines{white-space:pre-wrap;overflow-wrap:anywhere}
 .nav-heading{font-size:14px;font-weight:700;color:var(--muted);margin:24px 9px 8px}
 .nav-empty{padding:4px 10px}
 .plan-dot,.task-plan i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#6083e6;flex:none}
+.plan-entry{display:grid;grid-template-columns:minmax(0,1fr) 44px;align-self:start;flex:none}
+.plan-entry .plan-link{width:100%;min-width:0}
+.plan-entry .plan-actions{width:44px;justify-content:center;padding:0;letter-spacing:2px}
+.plan-actions[aria-expanded="true"]{background:var(--pale);color:var(--link)}
+.plan-action-list{grid-column:1/-1;margin:2px 0 4px;padding:4px;list-style:none;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.plan-action-list .nav-item{width:100%;max-width:none;color:var(--error-ink)}
+.danger{background:var(--error-bg);color:var(--error-ink);font-weight:650}
 .truncate{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .workspace{padding:42px clamp(20px,5vw,72px) 55px;max-width:1450px;width:100%;margin:0 auto}
 .workspace-head,.list-head,.sheet-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:22px}

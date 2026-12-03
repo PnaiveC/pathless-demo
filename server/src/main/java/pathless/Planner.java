@@ -128,10 +128,16 @@ class Planner {
         String mode = required(input, "mode");
         List<Map<String, Object>> selected;
         List<Map<String, Object>> goalsToArchive = List.of();
-        if (mode.equals("reset")) {
-            if (!Boolean.TRUE.equals(input.get("confirmed"))) throw invalid("请先确认重置工作台");
-            selected = all("tasks").stream().filter(task -> !Boolean.TRUE.equals(task.get("withdrawn"))).toList();
-            goalsToArchive = all("goals").stream().filter(goal -> !Boolean.TRUE.equals(goal.get("archived"))).toList();
+        boolean reset = mode.equals("reset") || mode.equals("resetPlans");
+        if (reset || mode.equals("deletePlan")) {
+            if (!Boolean.TRUE.equals(input.get("confirmed"))) throw invalid("请先确认删除或重置");
+            var candidates = reset ? all("goals") : List.of(get("goals", required(input, "goalId")));
+            goalsToArchive = candidates.stream().filter(goal -> !Boolean.TRUE.equals(goal.get("archived"))).toList();
+            var planIds = new HashSet<>(goalsToArchive.stream().map(goal -> string(goal, "id")).toList());
+            selected = all("tasks").stream()
+                .filter(task -> !Boolean.TRUE.equals(task.get("withdrawn")))
+                .filter(task -> mode.equals("reset") || planIds.contains(task.get("goalId")))
+                .toList();
         } else if (Set.of("cancel", "delete").contains(mode) && input.get("taskIds") instanceof List<?> ids && !ids.isEmpty()) {
             if (ids.stream().anyMatch(id -> !(id instanceof String))) throw invalid("待办标识无效");
             selected = ids.stream().distinct().map(id -> get("tasks", (String) id))
@@ -142,7 +148,7 @@ class Planner {
         } else {
             throw invalid("请选择要删除的待办");
         }
-        if (mode.equals("reset")) put("workspace", "generation", Map.of("id", uuid()));
+        if (reset) put("workspace", "generation", Map.of("id", uuid()));
         if (selected.isEmpty() && goalsToArchive.isEmpty()) return Map.of("tasks", 0, "goals", 0);
         selected.forEach(task -> {
             task.put("withdrawn", true);
