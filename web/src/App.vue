@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import DateField from './components/DateField.vue'
 import SignIn from './components/SignIn.vue'
@@ -22,10 +22,15 @@ const archiveMonth = ref(today.slice(0, 7))
 const archivePlan = ref('')
 const connection = ref<AgentState>('offline')
 const connectionLabels = { offline: 'Agent 未运行', available: '连接桌面 Agent', paired: 'Agent 已连接' }
+const agentAction = ref<'open' | 'template' | 'worksheet' | 'link'>()
 const filter = ref<'open' | 'all' | 'done' | 'blocked'>('open')
 const menuOpen = ref(false)
 const personOpen = ref(false)
 const editor = ref<'new' | 'supplement'>()
+const quickOpen = ref(false)
+const preferencesOpen = ref(false)
+const overlay = ref<HTMLElement>()
+const overlayOpen = computed(() => Boolean(editor.value || active.value || quickOpen.value || preferencesOpen.value))
 const assessment = ref<Assessment>()
 const assessedEvidence = ref('')
 const selfConfirmed = ref(false)
@@ -49,6 +54,22 @@ const visibleTasks = computed(() => {
       (a.date ?? '').localeCompare(b.date ?? ''))
 })
 const pendingDescription = computed(() => tasks.value.filter(task => task.date && task.date < day.value && !task.done).length)
+const nextTask = computed(() => page.value === 'today' && filter.value === 'open'
+  ? visibleTasks.value.find(task => task.date === day.value && task.outcome !== 'blocked')
+  : undefined)
+const listedTasks = computed(() => visibleTasks.value.filter(task => task !== nextTask.value))
+const taskGroups = computed(() => {
+  if (page.value === 'today') return [{ label: '', tasks: listedTasks.value }]
+  const byDate = new Map<string, Task[]>()
+  for (const task of listedTasks.value) {
+    const date = (page.value === 'archive' ? task.completedOn : task.date) || ''
+    const group = byDate.get(date)
+    if (group) group.push(task)
+    else byDate.set(date, [task])
+  }
+  return Array.from(byDate).sort(([a], [b]) => page.value === 'archive' ? b.localeCompare(a) : (a || '9999').localeCompare(b || '9999'))
+    .map(([date, tasks]) => ({ label: date || (page.value === 'archive' ? '完成日期未知' : '待安排'), tasks }))
+})
 const activeName = computed(() => planLabel(active.value?.goalId))
 
 function planLabel(id?: string) {
@@ -89,6 +110,7 @@ async function addQuick() {
   quick.value = ''
   quickLinks.value = ''
   await refresh()
+  quickOpen.value = false
 }
 
 async function logout() {
@@ -164,6 +186,7 @@ async function run(work: () => Promise<void>) {
   busy.value = true
   error.value = ''
   message.value = ''
+  agentAction.value = undefined
   try { await work() }
   catch (e) { error.value = e instanceof Error ? e.message : String(e) }
   finally { busy.value = false }
@@ -171,7 +194,7 @@ async function run(work: () => Promise<void>) {
 
 async function initializeSession() {
   await run(async () => {
-    try { await refresh() }
+    try { await refresh(); rememberVisit() }
     catch (failure) {
       if ((failure as { status?: number }).status !== 401) throw failure
     }
@@ -181,9 +204,14 @@ async function initializeSession() {
 
 async function signIn() {
   await api('/session', { password: password.value })
+  rememberVisit()
   password.value = ''
   login.value = false
   await refresh()
+}
+
+function rememberVisit() {
+  try { localStorage.setItem('pathless-visited', 'yes') } catch { /* Storage can be disabled. */ }
 }
 
 async function refresh() {
@@ -317,7 +345,15 @@ async function copyTemplate() {
 
 async function sendTemplate() {
   if (!pack.value?.template || !pack.value.templatePath) return
+  agentAction.value = 'template'
   await saveLocal([{ name: pack.value.templatePath, data: pack.value.template, encoding: 'text' }])
+}
+
+async function sendLink(url: string) {
+  agentAction.value = 'link'
+  message.value = '正在读取链接文件…'
+  try { await saveLocal(await downloadMaterial(url)) }
+  catch (failure) { message.value = ''; throw failure }
 }
 
 async function saveLocal(files: LocalMaterial[]) {
@@ -330,6 +366,7 @@ async function generateWorksheet() {
 }
 
 async function saveWorksheet() {
+  agentAction.value = 'worksheet'
   if (worksheet.value) await saveTaskMaterial('/task/worksheet', { worksheet: worksheet.value })
 }
 
@@ -357,6 +394,7 @@ async function sendToDesktop<T>(route: string, payload: object, pending: string)
 async function openDesktopTask() {
   const task = active.value
   if (!task) return
+  agentAction.value = 'open'
   try { await sendToDesktop('/task/desktop', desktopTask(task), '正在打开桌面 Agent…') }
   catch (failure) {
     if ((failure as { status?: number }).status === 404) throw new Error('此操作需要新版桌面 Agent。请更新安装后重试。')
@@ -398,6 +436,44 @@ function followTrayLink() {
   day.value = today
   void run(refresh)
 }
+function dismissOverlay() {
+  if (busy.value) return
+  editor.value = undefined
+  active.value = undefined
+  quickOpen.value = false
+  preferencesOpen.value = false
+}
+let opener: HTMLElement | null = null
+let openerFallback: HTMLElement | null = null
+watch(overlayOpen, async open => {
+  if (open) {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    openerFallback = opener?.closest('.add-menu') ? document.querySelector('.add-wrap > button') :
+      opener?.closest('.profile-menu') ? document.querySelector('.person > button') : null
+    document.body.classList.add('dialog-open')
+    await nextTick()
+    const target = overlay.value?.querySelector<HTMLElement>('[role="dialog"]')
+    target?.setAttribute('tabindex', '-1')
+    target?.focus({ preventScroll: true })
+  } else {
+    document.body.classList.remove('dialog-open')
+    await nextTick()
+    const restore = opener?.isConnected && opener.getClientRects().length ? opener : openerFallback
+    restore?.focus({ preventScroll: true })
+  }
+})
+function containTab(event: KeyboardEvent) {
+  const controls = Array.from(overlay.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary') ?? [])
+    .filter(control => control.getClientRects().length > 0 && control.tabIndex >= 0)
+  const first = controls.at(0)
+  const last = controls.at(-1)
+  const focused = document.activeElement
+  if (!controls.some(control => control === focused) || (event.shiftKey ? focused === first : focused === last)) {
+    event.preventDefault()
+    const boundary = event.shiftKey ? last : first
+    boundary?.focus()
+  }
+}
 let statusTimer: ReturnType<typeof setInterval>
 onMounted(() => {
   void initializeSession()
@@ -406,6 +482,7 @@ onMounted(() => {
   statusTimer = setInterval(checkConnection, 10000)
 })
 onUnmounted(() => {
+  document.body.classList.remove('dialog-open')
   clearInterval(statusTimer)
   window.removeEventListener('hashchange', followTrayLink)
 })
@@ -419,14 +496,15 @@ onUnmounted(() => {
   </main>
   <SignIn v-else-if="login" v-model="password" :busy="busy" :error="error" @submit="run(signIn)" />
 
-  <div v-else class="shell" @keydown.esc="menuOpen = false; if (!busy) { editor = undefined; active = undefined }">
-    <aside class="sidebar" :inert="!!(editor || active)">
+  <div v-else class="shell" @click="menuOpen = false; personOpen = false" @keydown.esc="menuOpen = false; personOpen = false; dismissOverlay()">
+    <aside class="sidebar" :inert="overlayOpen">
       <div class="brand"><span class="brandmark">◈</span> Pathless</div>
-      <div class="add-wrap">
-        <button class="primary add" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen"><span>＋</span> 添加</button>
+      <div class="add-wrap" @click.stop>
+        <button class="primary add" :aria-expanded="menuOpen" @click="personOpen = false; menuOpen = !menuOpen"><span>＋</span> 添加</button>
         <div v-if="menuOpen" class="add-menu">
           <button @click="startEditor('new')">新建计划</button>
           <button :disabled="!goals.some(goal => !goal.archived)" @click="startEditor('supplement')">补充已有计划</button>
+          <button @click="menuOpen = false; quickOpen = true">添加想做的事</button>
         </div>
       </div>
       <nav aria-label="待办导航">
@@ -436,16 +514,16 @@ onUnmounted(() => {
         <button v-for="goal in goals.filter(goal => !goal.archived)" :key="goal.id" class="nav-item" :class="{ selected: page === 'plan' && activeGoal === goal.id }" :title="goal.title" :disabled="busy" @click="run(() => openPlan(goal.id))"><span class="plan-dot"></span><span class="truncate">{{ goal.title }}</span></button>
         <p v-if="!goals.some(goal => !goal.archived)" class="muted nav-empty">暂无计划</p>
       </nav>
-      <div class="person">
-        <button class="nav-item agent-link" :disabled="busy" @click="run(connectAgent)">
-          <span class="connection-dot" :data-state="connection" aria-hidden="true"></span>{{ connectionLabels[connection] }}
-        </button>
-        <button class="nav-item" :aria-expanded="personOpen" @click="personOpen = !personOpen"><span aria-hidden="true">◉</span>个人中心</button>
-        <button v-if="personOpen" class="nav-item" :disabled="busy" @click="run(logout)">退出登录</button>
+      <div class="person" @click.stop>
+        <button class="nav-item" aria-controls="profile-menu" :aria-expanded="personOpen" @click="menuOpen = false; personOpen = !personOpen"><span aria-hidden="true">◉</span>个人中心</button>
+        <div id="profile-menu" v-show="personOpen" class="profile-menu">
+          <button class="nav-item" @click="preferencesOpen = true; personOpen = false">设置 <span aria-hidden="true">›</span></button>
+          <button class="nav-item" :disabled="busy" @click="run(logout)">退出登录</button>
+        </div>
       </div>
     </aside>
 
-    <main class="workspace" :inert="!!(editor || active)">
+    <main class="workspace" :inert="overlayOpen">
       <header class="workspace-head">
         <div><p v-if="page !== 'archive'" class="eyebrow">{{ page === 'today' ? displayDate : '计划明细' }}</p><h1>{{ page === 'today' ? '今日待办' : page === 'archive' ? '完成归档' : selected?.title }}</h1></div>
         <DateField v-if="page === 'today'" :model-value="day" label="执行日" :disabled="busy" @update:model-value="day = $event; run(refresh)" />
@@ -469,10 +547,10 @@ onUnmounted(() => {
         </div>
       </section>
       <section v-else-if="page === 'plan' && selected" class="panel overview">
-        <p>{{ selected.outcome }}</p>
+        <p class="muted">截止 {{ selected.deadline }} · 每日预算 {{ selected.minutes }} 分钟</p>
+        <p><strong>{{ selected.outcome }}</strong></p>
         <p v-if="selected.route">{{ selected.route }}</p>
         <p v-if="selected.source" class="lines">资料依据 · {{ selected.source.name }}<br>{{ selected.source.basis }}</p>
-        <p class="muted">截止 {{ selected.deadline }} · 每日预算 {{ selected.minutes }} 分钟</p>
         <ul v-if="selected.supplements?.length"><li v-for="(item, index) in selected.supplements" :key="index">{{ item }}</li></ul>
         <button class="secondary" :disabled="busy" @click="run(() => closeDay())">查看日结</button>
         <section v-if="review" class="resource">
@@ -485,45 +563,67 @@ onUnmounted(() => {
         </section>
       </section>
 
-      <div class="list-head">
+      <section v-if="nextTask" class="next-task" aria-labelledby="next-task-title">
+        <div>
+          <p class="eyebrow">下一步 · {{ planLabel(nextTask.goalId) }}<template v-if="nextTask.minutes"> · {{ nextTask.minutes }} 分钟</template></p>
+          <h2 id="next-task-title">{{ nextTask.title }}</h2>
+          <p v-if="nextTask.firstStep || nextTask.standard">{{ nextTask.firstStep || nextTask.standard }}</p>
+        </div>
+        <button class="primary" :disabled="busy" @click="run(() => selectTask(nextTask!))">开始任务 <span aria-hidden="true">→</span></button>
+      </section>
+
+      <div v-if="listedTasks.length || !nextTask" class="list-head">
         <div><h2>{{ page === 'plan' ? '计划任务' : page === 'archive' ? '已完成任务' : { open: '待完成任务', all: '所有任务', done: '已完成任务', blocked: '受阻任务' }[filter] }}</h2><p v-if="page === 'today' && pendingDescription && ['open', 'all'].includes(filter)" class="muted">另含 {{ pendingDescription }} 项逾期任务</p></div>
         <button v-if="page === 'today' && filter !== 'open'" class="text-button" @click="filter = 'open'">返回待完成</button>
       </div>
-      <section v-if="visibleTasks.length" class="task-grid" aria-label="任务卡片">
-        <article v-for="task in visibleTasks" :key="task.id" class="task-card">
+      <div v-if="listedTasks.length" class="task-groups">
+        <section v-for="group in taskGroups" :key="group.label" class="task-group" :aria-label="group.label || '任务列表'">
+          <h3 v-if="group.label" class="muted">{{ group.label }}</h3>
+          <div class="task-grid" :class="{ 'task-list': page !== 'plan' }">
+        <article v-for="task in group.tasks" :key="task.id" class="task-card">
           <div class="task-meta"><span class="task-plan"><i></i>{{ planLabel(task.goalId) }}</span><span class="status" :class="{ ready: task.packReady && !task.done, done: task.done, blocked: task.outcome === 'blocked' }">{{ stateLabel(task) }}</span></div>
           <h3>{{ task.title }}</h3>
           <p v-if="task.links?.length" class="card-links"><a :href="task.links[0]" :title="task.links[0]" target="_blank" rel="noopener noreferrer">打开链接 ↗</a><span v-if="task.links.length > 1">另有 {{ task.links.length - 1 }} 条</span></p>
           <p v-if="task.standard" class="criterion">{{ task.standard }}</p>
-          <div class="task-bottom"><span><template v-if="task.minutes">{{ task.minutes }} 分钟</template><template v-if="task.minutes && task.date && (page === 'plan' || task.date !== day)"> · </template><template v-if="task.date && (page === 'plan' || task.date !== day)">{{ task.date }}</template></span><button class="start" :disabled="busy" @click="run(() => selectTask(task))">{{ task.done ? '查看记录' : '开始任务' }} <span aria-hidden="true">→</span></button></div>
+          <div class="task-bottom"><span><template v-if="task.minutes">{{ task.minutes }} 分钟</template><template v-if="page === 'archive' && task.completedOn"> · 完成于 {{ task.completedOn }}</template><template v-else-if="task.date && (page === 'plan' || task.date !== day)">{{ task.minutes ? ' · ' : '' }}{{ task.date }}</template></span><button class="start" :disabled="busy" @click="run(() => selectTask(task))">{{ task.done ? '查看记录' : task.outcome === 'blocked' ? '查看受阻' : '开始任务' }} <span aria-hidden="true">→</span></button></div>
         </article>
-      </section>
-      <div v-else class="empty"><strong>{{ page === 'today' && filter === 'open' ? '没有待完成的任务' : '当前没有任务' }}</strong><button v-if="!goals.length" class="secondary" @click="startEditor('new')">新建计划</button></div>
+          </div>
+        </section>
+      </div>
+      <div v-else-if="!nextTask" class="empty"><strong>{{ page === 'today' && filter === 'open' ? '没有待完成的任务' : '当前没有任务' }}</strong><button v-if="!goals.length" class="secondary" @click="startEditor('new')">新建计划</button></div>
 
-      <details v-if="page === 'today'" class="quick">
-        <summary>添加想做的事</summary>
-        <form class="stack" @submit.prevent="run(addQuick)">
-          <label>想做的事<input v-model.trim="quick" required></label>
-          <div>安排日期 <DateField v-model="quickDate" label="安排日期" /></div>
-          <label>待办链接<textarea v-model="quickLinks" rows="2" placeholder="每行一个 HTTP 或 HTTPS 链接"></textarea></label>
-          <button class="secondary" :disabled="busy">添加</button>
-        </form>
-      </details>
     </main>
 
-    <div v-if="editor || active" class="scrim" :class="{ centered: !editor }" @click.self="if (!busy) { editor = undefined; active = undefined }">
+    <div v-if="overlayOpen" ref="overlay" class="scrim" :class="{ centered: !active }" @click.self="dismissOverlay" @keydown.tab="containTab">
       <PlanEditor v-if="editor" :mode="editor" :goals="goals.filter(goal => !goal.archived)" :current-id="activeGoal" :today="today"
         :preview="getProposal" :confirm="applyProposal" @close="editor = undefined" @busy="busy = $event" />
       <TaskDetail v-else-if="active" :key="active.id" v-model:moved-date="newTaskDate" v-model:confirmed="selfConfirmed"
         :task="active" :name="activeName" :busy="busy" :error="error" :message="message" :pack="pack"
-        :assessment="assessment" :history="history" :elapsed="elapsed" :form="result" :worksheet="worksheet" :connection="connection"
+        :assessment="assessment" :history="history" :elapsed="elapsed" :form="result" :worksheet="worksheet" :connection="connection" :agent-action="agentAction"
         @close="active = undefined" @move="run(moveTask)" @assess="run(evaluateTask)" @invalidate="assessment = undefined; selfConfirmed = false"
         @save="run(saveActivity)" @prepare="run(() => prepare({ taskId: active?.id }))" @copy="run(copyTemplate)"
         @agent="run(sendTemplate)" @feedback="run(() => startTask($event))"
         @local="run(openDesktopTask)"
-        @download="run(async () => saveLocal(await downloadMaterial($event)))"
+        @download="run(() => sendLink($event))"
         @worksheet="run(generateWorksheet)" @save-worksheet="run(saveWorksheet)"
         @reopen="run(reopenTask)" />
+      <section v-else-if="quickOpen" class="sheet" role="dialog" aria-modal="true" aria-labelledby="quick-title">
+        <div class="sheet-head"><h2 id="quick-title">添加想做的事</h2><button class="close" aria-label="关闭" :disabled="busy" @click="dismissOverlay">×</button></div>
+        <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+        <form class="stack" @submit.prevent="run(addQuick)">
+          <label>想做的事<input v-model.trim="quick" required></label>
+          <div>安排日期 <DateField v-model="quickDate" label="安排日期" /></div>
+          <label>待办链接<textarea v-model="quickLinks" rows="2" placeholder="每行一个 HTTP 或 HTTPS 链接"></textarea></label>
+          <button class="primary" :disabled="busy">添加</button>
+        </form>
+      </section>
+      <section v-else class="sheet" role="dialog" aria-modal="true" aria-labelledby="preferences-title">
+        <div class="sheet-head"><h2 id="preferences-title">设置</h2><button class="close" aria-label="关闭" :disabled="busy" @click="dismissOverlay">×</button></div>
+        <p>外观跟随系统的浅色或深色模式。</p>
+        <button class="secondary agent-link" :disabled="busy" @click="run(connectAgent)">{{ connectionLabels[connection] }}</button>
+        <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+        <p v-if="message" class="notice" role="status">{{ message }}</p>
+      </section>
     </div>
   </div>
 </template>

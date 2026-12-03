@@ -27,6 +27,8 @@ npm run dev:local
 
 在网页的任务详情点「在 Agent 打开」，即可在桌面查看任务目录、添加文件或导出已完成任务。网页生成的模板和练习单可发送到 Agent，检查内容及保存位置后再确认写入。以上流程请使用同一版本的 Web 与 Agent。
 
+Web 与 Agent 跟随操作系统的浅色或深色外观。Agent 内可预览任务中的文本、代码和 PDF。Markdown、TXT 和 PDF 也可以交给系统默认应用打开。
+
 ## 安装 Windows Agent
 
 在完成一个功能的验证后构建安装包。

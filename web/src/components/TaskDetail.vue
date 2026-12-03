@@ -9,6 +9,7 @@ import type { Activity, Assessment, Pack, Task, ResultForm, Worksheet } from '..
 const props = defineProps<{
   task: Task; name: string; busy: boolean; error: string; message: string; pack?: Pack
   assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; connection: AgentState; worksheet?: Worksheet
+  agentAction?: 'open' | 'template' | 'worksheet' | 'link'
 }>()
 const movedDate = defineModel<string>('movedDate', { required: true })
 const confirmed = defineModel<boolean>('confirmed', { required: true })
@@ -20,6 +21,14 @@ const emit = defineEmits<{
 const notesLimit = 4000
 const evidenceFile = ref<{ name: string; text: string; truncated: boolean }>()
 const evidenceError = ref('')
+const resultPanel = ref<HTMLDetailsElement>()
+function showResult() {
+  const panel = resultPanel.value
+  if (!panel) return
+  panel.open = true
+  panel.querySelector('summary')?.focus({ preventScroll: true })
+  panel.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+}
 const readingEvidence = ref(false)
 const evidenceHeader = computed(() => (props.form.notes.trim() ? '\n\n' : '') + '本地成果 · ' + (evidenceFile.value?.name ?? '') + '\n')
 const evidenceRoom = computed(() => Math.max(0, notesLimit - props.form.notes.trimEnd().length - evidenceHeader.value.length))
@@ -57,30 +66,31 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
 
 <template>
   <section class="sheet task-sheet" role="dialog" aria-modal="true" aria-labelledby="task-title">
-    <div class="sheet-head"><div><p class="eyebrow">{{ name }}</p><h2 id="task-title">{{ task.title }}</h2></div><button class="close" aria-label="关闭" :disabled="busy" @click="emit('close')">×</button></div>
-    <p v-if="error" class="notice error" role="alert">{{ error }}</p><p v-if="message" class="notice" role="status">{{ message }}</p>
-    <section class="resource desktop-handoff">
-      <div>
-        <h3>桌面 Agent</h3>
-        <p class="muted">{{ connection === 'offline' ? '启动 Pathless Agent 后可在桌面管理本地材料。' : '在桌面查看、添加和打开此任务的本地文件。' }}</p>
-      </div>
-      <button class="secondary" :disabled="busy" @click="emit('local')">在 Agent 打开 <span aria-hidden="true">↗</span></button>
-    </section>
+    <div class="sheet-head"><div><p class="eyebrow">{{ name }}</p><h2 id="task-title">{{ task.title }}</h2></div><div class="row">
+      <button v-if="!task.done" class="secondary" :disabled="busy" @click="showResult">记录结果</button>
+      <button class="close" aria-label="关闭" :disabled="busy" @click="emit('close')">×</button>
+    </div></div>
+    <p v-if="error && !agentAction" class="notice error" role="alert">{{ error }}</p><p v-if="message && !agentAction" class="notice" role="status">{{ message }}</p>
+    <div v-if="pack" class="resource">
+      <h3>开始执行</h3><p class="lines">{{ pack.firstStep }}</p><p class="lines">{{ pack.exercise }}</p>
+    </div>
     <div v-if="task.standard" class="resource"><h3>完成标准</h3><p class="lines">{{ task.standard }}</p></div>
     <section v-if="task.links?.length" class="resource">
       <h3>相关链接</h3><ul class="links"><li v-for="link in task.links" :key="link"><a :href="link" target="_blank" rel="noopener noreferrer">{{ link }}</a>
         <button v-if="task.date" class="text-button" :disabled="busy" @click="emit('download', link)">发送文件到 Agent</button></li></ul>
+      <p v-if="agentAction === 'link' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </section>
-    <div v-if="pack" class="resource">
-      <h3>开始这里</h3><p class="lines">{{ pack.firstStep }}</p><p class="lines">{{ pack.exercise }}</p>
+    <div v-if="pack && (pack.template || pack.reference)" class="resource">
+      <h3>资料与工具</h3>
       <a v-if="pack.reference" :href="pack.reference" target="_blank" rel="noopener noreferrer">Go 官方参考</a>
       <details v-if="pack.template">
         <summary>本地模板</summary><pre>{{ pack.template }}</pre><div class="row">
         <button class="secondary" :disabled="busy" @click="emit('copy')">复制模板</button>
         <button v-if="task.date && pack.templatePath" class="secondary" :disabled="busy" @click="emit('agent')">发送模板到 Agent</button>
       </div></details>
+      <p v-if="agentAction === 'template' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </div>
-    <button v-else class="secondary" :disabled="busy" @click="emit('prepare')">准备材料</button>
+    <button v-if="!pack" class="secondary" :disabled="busy" @click="emit('prepare')">准备材料</button>
     <section class="resource">
       <h3>打印练习</h3>
       <button v-if="!worksheet" class="secondary" :disabled="busy" @click="emit('worksheet')">生成练习单</button>
@@ -92,12 +102,18 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
         </details>
         <button v-if="task.date" class="secondary" :disabled="busy" @click="emit('saveWorksheet')">发送练习单到 Agent</button>
       </template>
+      <p v-if="agentAction === 'worksheet' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
+    </section>
+    <section class="resource desktop-handoff">
+      <div><h3>桌面 Agent</h3><p class="muted">{{ connection === 'offline' ? '启动 Pathless Agent 后可在桌面管理本地材料。' : '在桌面预览、添加和打开此任务的本地文件。' }}</p></div>
+      <button class="secondary" :disabled="busy" @click="emit('local')">在 Agent 打开 <span aria-hidden="true">↗</span></button>
+      <p v-if="agentAction === 'open' && (message || error)" class="notice handoff-status" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </section>
     <div v-if="!task.startFeedback && !task.done && pack" class="row feedback">
       <button class="text-button" :disabled="busy" @click="emit('feedback', 'ready')">能直接开始</button>
       <select aria-label="还需准备的内容" :disabled="busy" @change="emit('feedback', ($event.target as HTMLSelectElement).value)"><option value="" selected disabled>还需准备</option><option>资料</option><option>文件</option><option>步骤</option><option>其他</option></select>
     </div>
-    <details v-if="!task.done" class="quick">
+    <details v-if="!task.done" ref="resultPanel" class="quick result-record">
       <summary>记录结果</summary>
       <form class="stack" @submit.prevent="emit('save')">
         <label>执行证据<textarea v-model="form.notes" rows="3" :maxlength="notesLimit" placeholder="如果不好判断做的怎么样或者希望有更准确评估、安排，您可补充相关记录，让我为您评估" @input="emit('invalidate')"></textarea></label>

@@ -1,4 +1,5 @@
-const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain } = require('electron')
+const { app, BrowserWindow, Menu, Tray, nativeImage, nativeTheme, dialog, shell, ipcMain, net, protocol } = require('electron')
+const { pathToFileURL } = require('node:url')
 const { createServer } = require('node:http')
 const { randomBytes } = require('node:crypto')
 const fs = require('node:fs/promises')
@@ -7,6 +8,17 @@ const { validateTemplate, createTemplate } = require('./core.cjs')
 const { maxFileBytes, taskId, materialRequest, directory, saveFiles, materialFile, fileToOpen, exportTask,
   loadSettings, saveSettings } = require('./task-files.cjs')
 const { worksheetHtml, printWorksheet } = require('./worksheet.cjs')
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'pathless', privileges: {
+  standard: true, secure: true, supportFetchAPI: true,
+} }])
+const desktopAssets = new Map([
+  ['/desktop.html', path.join(__dirname, 'desktop.html')],
+  ['/desktop.js', path.join(__dirname, 'desktop.js')],
+  ['/desktop-pdf.mjs', path.join(__dirname, 'desktop-pdf.mjs')],
+  ['/pdf.mjs', require.resolve('pdfjs-dist/legacy/build/pdf.mjs')],
+  ['/pdf.worker.mjs', require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs')],
+])
 
 const workbench = new URL(process.env.WORKBENCH_ORIGIN || 'http://127.0.0.1:5173')
 if (!['http:', 'https:'].includes(workbench.protocol)) throw new Error('工作台地址须使用 HTTP 或 HTTPS')
@@ -225,9 +237,40 @@ async function importTaskFiles() {
   return taskMaterials('/task/save', { ...currentTask, files })
 }
 
+async function previewTaskFile(name) {
+  const linked = currentTask && state.tasks[currentTask.taskId]
+  if (typeof name !== 'string' || !linked?.files.includes(name)) throw new Error('文件不属于当前任务')
+  const isPdf = /\.pdf$/i.test(name)
+  if (!isPdf && !/\.(md|txt|csv|json|[cm]?[jt]sx?|py|go|java|css|html|xml|yaml|yml|rs|c|cpp|sh|ps1)$/i.test(name)) {
+    return { kind: 'external' }
+  }
+  const target = await materialFile(linked.folder, name)
+  const handle = await fs.open(target, 'r')
+  try {
+    const info = await handle.stat()
+    const max = isPdf ? maxFileBytes : 256 * 1024
+    if (isPdf && info.size > max) return { kind: 'external' }
+    const bytes = Buffer.alloc(Math.min(info.size, max))
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    const content = bytes.subarray(0, offset)
+    return isPdf ? { kind: 'pdf', content: content.toString('base64') } :
+      { kind: 'text', content: content.toString('utf8'), truncated: info.size > max }
+  } finally { await handle.close() }
+}
+
 function registerDesktop() {
   const trusted = event => event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame
   ipcMain.handle('task:state', event => trusted(event) ? desktopTask() : undefined)
+  ipcMain.handle('task:preview', (event, name) => trusted(event) ? previewTaskFile(name) : undefined)
+  ipcMain.handle('desktop:theme', event => trusted(event) && nativeTheme.shouldUseDarkColors)
+  const updateTheme = () => win.webContents.send('desktop:theme', nativeTheme.shouldUseDarkColors)
+  nativeTheme.on('updated', updateTheme)
+  win.once('closed', () => nativeTheme.off('updated', updateTheme))
   ipcMain.on('task:decision', (event, accepted) => {
     if (trusted(event) && typeof accepted === 'boolean') pendingSave?.resolve(accepted)
   })
@@ -362,6 +405,11 @@ if (process.env.PATHLESS_DEV_PROFILE) app.setPath('userData', process.env.PATHLE
 const primaryInstance = app.requestSingleInstanceLock()
 if (!primaryInstance) app.quit()
 else app.whenReady().then(async () => {
+  protocol.handle('pathless', request => {
+    const resource = new URL(request.url)
+    const filename = resource.host === 'desktop' && desktopAssets.get(resource.pathname)
+    return filename ? net.fetch(pathToFileURL(filename).href) : new Response(null, { status: 404 })
+  })
   settingsFile = path.join(app.getPath('userData'), 'task-materials.json')
   const workspace = process.env.PATHLESS_DEV_WORKSPACE || path.join(app.getPath('documents'), 'pathless')
   state = await loadSettings(settingsFile, workspace)
@@ -374,7 +422,7 @@ else app.whenReady().then(async () => {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
   registerDesktop()
-  await win.loadFile('desktop.html')
+  await win.loadURL('pathless://desktop/desktop.html')
   win.on('close', event => {
     if (!quitting) { event.preventDefault(); pendingSave?.resolve(false); win.hide() }
   })

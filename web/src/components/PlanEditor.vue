@@ -82,16 +82,18 @@ async function save() {
       <label v-if="mode === 'supplement'">现有计划<select v-model="goalId" required :disabled="pending"><option disabled value="">请选择</option><option v-for="goal in goals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
       <label>{{ mode === 'new' ? '想做什么？' : '想补充什么？' }}<textarea v-model.trim="idea" :disabled="pending" :placeholder="mode === 'new' ? '例如，备战一周后的算法考试' : '例如，我也想练几道难题'" rows="3" maxlength="4000" required></textarea></label>
       <div class="row"><div>截止日 <DateField :model-value="deadline" :min="today" :disabled="pending" label="截止日" @update:model-value="explicitDate = true; deadline = $event"></DateField></div><p v-if="inferred" class="muted">已从描述推断，可修改。</p></div>
+      <details><summary>{{ mode === 'new' ? '添加链接或资料' : '添加链接' }}</summary><div class="stack">
       <label>计划链接 <textarea v-model="links" :disabled="pending" rows="2" placeholder="每行一个 HTTP 或 HTTPS 链接"></textarea></label>
       <template v-if="mode === 'new'">
         <label>计划资料（可选）<input type="file" accept=".txt,.md,.pdf" :disabled="pending" @change="selectSource"></label>
         <section v-if="source" class="resource stack">
           <div class="row"><strong>{{ source.name }}</strong><button type="button" class="text-button" :disabled="pending" @click="source = undefined">移除</button></div>
           <p v-if="source.truncated" class="muted">只提取了前 100 页、最多 24,000 字符。请检查是否覆盖需要的内容。</p>
-          <label>提取文字<textarea v-model="source.text" :maxlength="sourceTextLimit" :disabled="pending" rows="5" required></textarea></label>
-          <label class="check"><input v-model="sourceConfirmed" type="checkbox" :disabled="pending" required>将这段文字交给 AI 作为计划依据</label>
+          <label>提取文字<textarea v-model="source.text" :maxlength="sourceTextLimit" :disabled="pending" rows="5"></textarea></label>
+          <label class="check"><input v-model="sourceConfirmed" type="checkbox" :disabled="pending">将这段文字交给 AI 作为计划依据</label>
         </section>
       </template>
+      </div></details>
       <details v-if="mode === 'new'"><summary>补充基础和可用时间</summary><div class="stack">
         <label>当前基础<input v-model.trim="foundation" :disabled="pending"></label>
         <MinutesField v-model="minutes" label="每天可用分钟" />
