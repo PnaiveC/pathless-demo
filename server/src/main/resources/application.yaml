@@ -1,18 +1,3 @@
-# server:
-#   address: 127.0.0.1
-#   port: ${SERVER_PORT:8080}
-#   error:
-#     include-message: always
-# spring:
-#   datasource:
-#     url: jdbc:postgresql://127.0.0.1:${DB_PORT:5432}/${DB_NAME:pathless}
-#     username: pathless
-#     password: ${DB_PASSWORD:pathless-dev}
-# pathless:
-#   password: ${WORKBENCH_PASSWORD:pathless-dev}
-#   model-url: ${MODEL_URL:https://api.deepseek.com}
-#   model-key: ${MODEL_API_KEY:sk-27b3e9a1e0b1434495f5096af4a619a8}
-#   model-name: ${MODEL_NAME:deepseek-flash}
 server:
   address: ${SERVER_ADDRESS}
   port: ${SERVER_PORT}

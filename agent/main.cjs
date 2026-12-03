@@ -170,6 +170,15 @@ async function taskMaterials(route, input) {
     const files = await Promise.all(existing.files.map(name => materialFile(existing.folder, name).then(() => name, () => null)))
     return { status: 'ready', files: files.filter(Boolean) }
   }
+  const starting = route === '/task/start'
+  if (starting && existing) {
+    try {
+      await openPath(await directory(existing.folder))
+      return { status: 'opened' }
+    } catch {
+      throw new Error('无法打开任务目录，请在本地材料管理中重新关联后重试')
+    }
+  }
   if (route === '/task/open') {
     if (!existing) throw new Error('任务尚无本地目录')
     const target = input.name === undefined ? await directory(existing.folder) :
@@ -196,7 +205,11 @@ async function taskMaterials(route, input) {
   const folder = existing?.folder ?? path.join(state.workspace, material.date, material.directory)
   currentTask = { taskId: id, title: typeof input.title === 'string' ? input.title.slice(0, 300) : '',
     date: material.date, done: input.done === true, completedOn: input.completedOn, links: input.links }
-  if (!await confirmTaskSave(input, material, folder, html)) return { status: 'cancelled' }
+  const wasHidden = !win.isVisible()
+  let approved
+  try { approved = await confirmTaskSave(input, material, folder, html) }
+  finally { if (starting && wasHidden) win.hide() }
+  if (!approved) return { status: 'cancelled' }
   if (html) material.files[0].bytes = await printWorksheet(BrowserWindow, html)
   if (!existing) {
     await directory(state.workspace)
@@ -211,6 +224,12 @@ async function taskMaterials(route, input) {
   catch (error) {
     await updateState(original)
     throw error
+  }
+  if (starting) {
+    try {
+      await openPath(await directory(folder))
+      return { status: 'opened' }
+    } catch { return { status: 'saved' } }
   }
   return { status: 'created', files }
 }
@@ -363,10 +382,18 @@ const server = createServer(async (request, response) => {
     if (!paired(request)) {
       return reply(response, 401, '配对已失效，请重试')
     }
-    if (['/task', '/task/desktop', '/task/save', '/task/open', '/task/relink', '/task/worksheet', '/task/export'].includes(request.url)) {
-      updateDesktop = ['/task/save', '/task/worksheet'].includes(request.url)
+    if (['/task', '/task/desktop', '/task/save', '/task/start', '/task/open', '/task/relink', '/task/worksheet', '/task/export'].includes(request.url)) {
+      updateDesktop = ['/task/save', '/task/start', '/task/worksheet'].includes(request.url)
       const result = await taskMaterials(request.url, await readJson(request))
-      if (updateDesktop) desktopFeedback(result.status === 'created' ? '材料已保存。' : '已取消保存。')
+      if (updateDesktop) {
+        await refreshDesktop().catch(() => {})
+        updateDesktop = false
+        const feedback = {
+          created: '材料已保存。', saved: '材料已保存。未能打开目录，请重试。',
+          opened: '已打开练习目录。', cancelled: '已取消保存。',
+        }
+        desktopFeedback(feedback[result.status] || '')
+      }
       return reply(response, 200, result)
     }
     if (request.url !== '/preview') return reply(response, 404, '入口不存在')
