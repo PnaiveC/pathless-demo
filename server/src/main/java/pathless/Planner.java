@@ -63,7 +63,10 @@ class Planner {
                 && !Boolean.TRUE.equals(task.get("withdrawn"))).sorted(Comparator.comparing(task -> string(task, "date"))).map(this::withPackStatus).toList();
             return Map.of("goal", goal, "tasks", entries);
         }
-        if ("activities".equals(action) && kind.equals("tasks")) return activities(id);
+        if ("activities".equals(action) && kind.equals("tasks")) {
+            get("tasks", id);
+            return activities(id);
+        }
         if ("pack".equals(action) && kind.equals("tasks")) {
             return get("pack", packId(get("tasks", id)));
         }
