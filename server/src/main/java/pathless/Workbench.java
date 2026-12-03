@@ -34,8 +34,10 @@ class Workbench {
     }
 
     @PostMapping("/session")
-    void login(@RequestBody Map<String, String> body, HttpServletRequest request) {
-        String candidate = body.getOrDefault("password", "");
+    void login(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        if (!(body.get("password") instanceof String candidate)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供文本密码");
+        }
         if (!MessageDigest.isEqual(password.getBytes(StandardCharsets.UTF_8), candidate.getBytes(StandardCharsets.UTF_8))) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "密码错误");
         }
