@@ -15,11 +15,14 @@ export function inferDeadline(idea: string, today: string): string | undefined {
     const parsed = new Date(value + 'T00:00:00Z')
     if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value && value >= today) return value
   }
-  const relative = idea.match(/([0-9]{1,2}|[一二两三四五六七八九十半个]+)\s*(天|周|星期|个月)\s*(之后|以后|后|内)/)
+  if (/半\s*个月\s*(?:之后|以后|后|内)/.test(idea)) return dateAfter(today, 15)
+  const relative = idea.match(/(?<![0-9])([0-9]{1,3}|[一二两三四五六七八九十]+)\s*(天|周|星期|个月)\s*(之后|以后|后|内)/)
   if (relative) {
     const value = relative[1]
     const words: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
-    const count = Number(value) || words[value] || 0
+    const [tens, ones] = value.split('十')
+    const count = ones === undefined ? Number(value) || words[value] || 0 :
+      (tens ? words[tens] || 0 : 1) * 10 + (words[ones] || 0)
     if (count) return relative[2] === '个月' ? dateAfter(today, 0, count) : dateAfter(today, count * (relative[2] === '天' ? 1 : 7))
   }
   if (/明天|明日/.test(idea)) return dateAfter(today, 1)
