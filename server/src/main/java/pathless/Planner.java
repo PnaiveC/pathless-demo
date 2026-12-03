@@ -33,6 +33,10 @@ class Planner {
 
     Object read(String kind, String id, String action, String requestedDate) {
         if (id == null && kind.equals("goals")) return all("goals");
+        if (kind.equals("workspace") && "undo".equals(id) && action == null) {
+            var last = find("workspace", "undo");
+            return Map.of("available", last != null && !Boolean.TRUE.equals(last.get("restored")));
+        }
         if (id == null && kind.equals("archive")) {
             var month = java.time.YearMonth.from(requestedDate == null ? today() : date(requestedDate)).toString();
             return all("tasks").stream().filter(task ->
@@ -97,6 +101,8 @@ class Planner {
         Object result;
         if (kind.equals("goals") && action == null && (id == null ? method.equals("POST") : method.equals("PATCH"))) result = goal(id, input);
         else if (kind.equals("tasks") && action == null && (id == null ? method.equals("POST") : method.equals("PATCH"))) result = singleTask(id, input);
+        else if (method.equals("POST") && kind.equals("workspace") && action == null && "remove".equals(id)) result = removeTasks(input);
+        else if (method.equals("POST") && kind.equals("workspace") && action == null && "undo".equals(id)) result = restoreTasks();
         else if (method.equals("POST") && kind.equals("tasks") && "activities".equals(action)) result = activity(id, input);
         else if (method.equals("POST") && kind.equals("tasks") && "reopen".equals(action)) result = reopen(id);
         else if (method.equals("POST") && kind.equals("goals") && "drafts".equals(action)) result = draft(id, input);
@@ -110,6 +116,75 @@ class Planner {
         else throw error(HttpStatus.NOT_FOUND, "入口不存在");
         put("request", key, Map.of("route", route, "input", requestInput, "result", result));
         return result;
+    }
+
+    private Map<String, Object> removeTasks(Map<String, Object> input) {
+        String mode = required(input, "mode");
+        List<Map<String, Object>> selected;
+        List<Map<String, Object>> goalsToArchive = List.of();
+        if (mode.equals("reset")) {
+            if (!Boolean.TRUE.equals(input.get("confirmed"))) throw invalid("请先确认重置工作台");
+            selected = all("tasks").stream().filter(task -> !Boolean.TRUE.equals(task.get("withdrawn"))).toList();
+            goalsToArchive = all("goals").stream().filter(goal -> !Boolean.TRUE.equals(goal.get("archived"))).toList();
+        } else if (Set.of("cancel", "delete").contains(mode) && input.get("taskIds") instanceof List<?> ids && !ids.isEmpty()) {
+            if (ids.stream().anyMatch(id -> !(id instanceof String))) throw invalid("待办标识无效");
+            selected = ids.stream().distinct().map(id -> get("tasks", (String) id))
+                .filter(task -> !Boolean.TRUE.equals(task.get("withdrawn"))).toList();
+            if (mode.equals("cancel") && (selected.size() > 1 || selected.stream().anyMatch(task -> Boolean.TRUE.equals(task.get("done"))))) {
+                throw invalid("只能取消单项未完成待办");
+            }
+        } else {
+            throw invalid("请选择要删除的待办");
+        }
+        if (selected.isEmpty() && goalsToArchive.isEmpty()) return Map.of("tasks", 0, "goals", 0);
+        selected.forEach(task -> {
+            task.put("withdrawn", true);
+            put("tasks", string(task, "id"), task);
+        });
+        var archivedIds = goalsToArchive.stream().map(goal -> string(goal, "id")).toList();
+        goalsToArchive.forEach(goal -> {
+            goal.put("archived", true);
+            bump(goal);
+        });
+        touchTaskGoals(selected, archivedIds);
+        put("workspace", "undo", Map.of("taskIds", selected.stream().map(task -> string(task, "id")).toList(),
+            "goalIds", archivedIds, "restored", false));
+        return Map.of("tasks", selected.size(), "goals", goalsToArchive.size());
+    }
+
+    private Map<String, Object> restoreTasks() {
+        var last = find("workspace", "undo");
+        if (last == null || Boolean.TRUE.equals(last.get("restored"))) return Map.of("tasks", 0, "goals", 0);
+        var taskIds = json.convertValue(last.get("taskIds"), new TypeReference<List<String>>() {});
+        var goalIds = json.convertValue(last.get("goalIds"), new TypeReference<List<String>>() {});
+        var restored = taskIds.stream().map(id -> get("tasks", id)).toList();
+        goalIds.forEach(id -> {
+            var goal = get("goals", id);
+            goal.put("archived", false);
+            bump(goal);
+        });
+        restored.forEach(task -> {
+            task.put("withdrawn", false);
+            if (task.get("goalId") instanceof String id) {
+                var goal = get("goals", id);
+                if (!Boolean.TRUE.equals(goal.get("archived"))) validateTask(goal, task);
+            }
+            put("tasks", string(task, "id"), task);
+        });
+        restored.stream().map(task -> task.get("goalId")).filter(String.class::isInstance).map(String.class::cast)
+            .distinct().forEach(id -> {
+                var goal = get("goals", id);
+                if (!Boolean.TRUE.equals(goal.get("archived"))) checkCapacity(goal, pending(id));
+            });
+        touchTaskGoals(restored, goalIds);
+        last.put("restored", true);
+        put("workspace", "undo", last);
+        return Map.of("tasks", restored.size(), "goals", goalIds.size());
+    }
+
+    private void touchTaskGoals(List<Map<String, Object>> tasks, List<String> alreadyChanged) {
+        tasks.stream().map(task -> task.get("goalId")).filter(String.class::isInstance).map(String.class::cast).distinct()
+            .filter(id -> !alreadyChanged.contains(id)).forEach(id -> bump(get("goals", id)));
     }
 
     private Map<String, Object> goal(String id, Map<String, Object> input) {

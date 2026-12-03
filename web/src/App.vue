@@ -7,7 +7,7 @@ import PlanEditor from './components/PlanEditor.vue'
 import TaskDetail from './components/TaskDetail.vue'
 import { agentState, clearPairing, localRequest, pairAgent, type AgentState, type LocalMaterial } from './agentClient'
 import { downloadMaterial } from './materialFiles'
-import { splitLinks, todayInShanghai } from './dates'
+import { dateAfter, splitLinks, todayInShanghai } from './dates'
 import type { Activity, Assessment, Goal, Pack, Proposal, ResultForm, Review, Selection, Task, Worksheet } from './types'
 const today = todayInShanghai()
 const goals = ref<Goal[]>([])
@@ -29,8 +29,14 @@ const personOpen = ref(false)
 const editor = ref<'new' | 'supplement'>()
 const quickOpen = ref(false)
 const preferencesOpen = ref(false)
+const postponeTask = ref<Task>()
+const postponeDate = ref(today)
+const removing = ref<'delete' | 'reset'>()
+const selecting = ref(false)
+const checkedTasks = ref<string[]>([])
+const canUndo = ref(false)
 const overlay = ref<HTMLElement>()
-const overlayOpen = computed(() => Boolean(editor.value || active.value || quickOpen.value || preferencesOpen.value))
+const overlayOpen = computed(() => Boolean(editor.value || active.value || quickOpen.value || preferencesOpen.value || postponeTask.value || removing.value))
 const assessment = ref<Assessment>()
 const assessedEvidence = ref('')
 const selfConfirmed = ref(false)
@@ -54,7 +60,7 @@ const visibleTasks = computed(() => {
       (a.date ?? '').localeCompare(b.date ?? ''))
 })
 const pendingDescription = computed(() => tasks.value.filter(task => task.date && task.date < day.value && !task.done).length)
-const nextTask = computed(() => page.value === 'today' && filter.value === 'open'
+const nextTask = computed(() => !selecting.value && page.value === 'today' && filter.value === 'open'
   ? visibleTasks.value.find(task => task.date === day.value && task.outcome !== 'blocked')
   : undefined)
 const listedTasks = computed(() => visibleTasks.value.filter(task => task !== nextTask.value))
@@ -82,6 +88,50 @@ function stateLabel(task: Task) {
   if (task.outcome === 'partial') return '进行中'
   if (task.date && task.date < day.value) return '逾期'
   return task.packReady ? '可以开始' : '待开始'
+}
+
+watch([page, day, filter, activeGoal, archiveMonth, archivePlan], stopSelection)
+
+function stopSelection() {
+  selecting.value = false
+  checkedTasks.value = []
+}
+
+function choosePostponement(task: Task) {
+  postponeTask.value = task
+  postponeDate.value = dateAfter(task.date && task.date > today ? task.date : today, 1)
+}
+
+async function postpone() {
+  const task = postponeTask.value
+  if (!task) return
+  const goal = goals.value.find(item => item.id === task.goalId)
+  await api('/tasks/' + task.id, { date: postponeDate.value, baseRevision: goal?.revision }, 'PATCH')
+  postponeTask.value = undefined
+  await refresh()
+  message.value = '已推迟到 ' + postponeDate.value
+}
+
+async function removeTasks(mode: 'cancel' | 'delete' | 'reset', taskIds: string[] = []) {
+  const change = await api<{ tasks: number; goals: number }>('/workspace/remove', { mode, taskIds, confirmed: mode === 'reset' })
+  removing.value = undefined
+  preferencesOpen.value = false
+  stopSelection()
+  if (mode === 'reset') {
+    page.value = 'today'
+    activeGoal.value = ''
+    filter.value = 'open'
+  }
+  await refresh()
+  if (page.value === 'archive') await openArchive()
+  message.value = mode === 'reset' ? '工作台已重置' : mode === 'cancel' ? '已取消待办' : `已删除 ${change.tasks} 项任务`
+}
+
+async function undoRemoval() {
+  await api('/workspace/undo', {})
+  await refresh()
+  if (page.value === 'archive') await openArchive()
+  message.value = '已恢复最近移除的记录'
 }
 
 function startEditor(mode: 'new' | 'supplement') {
@@ -215,9 +265,10 @@ function rememberVisit() {
 }
 
 async function refresh() {
-  const [loadedGoals, loadedTasks] = await Promise.all([
-    api<Goal[]>('/goals'), api<Task[]>('/tasks?date=' + encodeURIComponent(day.value)),
+  const [loadedGoals, loadedTasks, undo] = await Promise.all([
+    api<Goal[]>('/goals'), api<Task[]>('/tasks?date=' + encodeURIComponent(day.value)), api<{ available: boolean }>('/workspace/undo'),
   ])
+  canUndo.value = undo.available
   goals.value = loadedGoals
   tasks.value = loadedTasks
   if (page.value === 'plan' && activeGoal.value) {
@@ -442,6 +493,8 @@ function dismissOverlay() {
   active.value = undefined
   quickOpen.value = false
   preferencesOpen.value = false
+  postponeTask.value = undefined
+  removing.value = undefined
 }
 let opener: HTMLElement | null = null
 let openerFallback: HTMLElement | null = null
@@ -538,6 +591,7 @@ onUnmounted(() => {
       </header>
       <p v-if="error && !editor && !active" class="notice error" role="alert">{{ error }}</p>
       <p v-if="message && !editor && !active" class="notice" role="status">{{ message }}</p>
+      <button v-if="canUndo" class="text-button" :disabled="busy" @click="run(undoRemoval)">撤销最近移除</button>
 
       <section v-if="page === 'today'" class="summary" aria-label="当天任务统计">
         <div class="summary-left">
@@ -572,11 +626,25 @@ onUnmounted(() => {
           <h2 id="next-task-title">{{ nextTask.title }}</h2>
           <p v-if="nextTask.firstStep || nextTask.standard">{{ nextTask.firstStep || nextTask.standard }}</p>
         </div>
-        <button class="primary" :disabled="busy" @click="run(() => selectTask(nextTask!))">开始任务 <span aria-hidden="true">→</span></button>
+        <div class="row">
+          <button class="primary" :disabled="busy" @click="run(() => selectTask(nextTask!))">开始任务 <span aria-hidden="true">→</span></button>
+          <details><summary>更多操作</summary><div class="row">
+            <button class="text-button" :disabled="busy" @click="choosePostponement(nextTask!)">推迟</button>
+            <button class="text-button" :disabled="busy" @click="run(() => removeTasks('cancel', [nextTask!.id]))">取消任务</button>
+          </div></details>
+        </div>
       </section>
 
-      <div v-if="listedTasks.length || !nextTask" class="list-head">
+      <div v-if="visibleTasks.length || !nextTask" class="list-head">
         <div><h2>{{ page === 'plan' ? '计划任务' : page === 'archive' ? '已完成任务' : { open: '待完成任务', all: '所有任务', done: '已完成任务', blocked: '受阻任务' }[filter] }}</h2><p v-if="page === 'today' && pendingDescription && ['open', 'all'].includes(filter)" class="muted">另含 {{ pendingDescription }} 项逾期任务</p></div>
+        <div v-if="visibleTasks.length" class="row">
+          <template v-if="selecting">
+            <button class="text-button" :disabled="busy" @click="checkedTasks = visibleTasks.map(task => task.id)">全选当前列表</button>
+            <button class="secondary" :disabled="busy || !checkedTasks.length" @click="removing = 'delete'">删除所选（{{ checkedTasks.length }}）</button>
+            <button class="text-button" :disabled="busy" @click="stopSelection">完成选择</button>
+          </template>
+          <button v-else class="text-button" :disabled="busy" @click="selecting = true">批量管理</button>
+        </div>
         <button v-if="page === 'today' && filter !== 'open'" class="text-button" @click="filter = 'open'">返回待完成</button>
       </div>
       <div v-if="listedTasks.length" class="task-groups">
@@ -586,6 +654,11 @@ onUnmounted(() => {
         <article v-for="task in group.tasks" :key="task.id" class="task-card">
           <div class="task-meta"><span class="task-plan"><i></i>{{ planLabel(task.goalId) }}</span><span class="status" :class="{ ready: task.packReady && !task.done, done: task.done, blocked: task.outcome === 'blocked' }">{{ stateLabel(task) }}</span></div>
           <h3>{{ task.title }}</h3>
+          <label v-if="selecting" class="row"><input v-model="checkedTasks" type="checkbox" :value="task.id">选择「{{ task.title }}」</label>
+          <details v-else-if="!task.done"><summary>更多操作</summary><div class="row">
+            <button class="text-button" :disabled="busy" @click="choosePostponement(task)">推迟</button>
+            <button class="text-button" :disabled="busy" @click="run(() => removeTasks('cancel', [task.id]))">取消任务</button>
+          </div></details>
           <p v-if="task.links?.length" class="card-links"><a :href="task.links[0]" :title="task.links[0]" target="_blank" rel="noopener noreferrer">打开链接 ↗</a><span v-if="task.links.length > 1">另有 {{ task.links.length - 1 }} 条</span></p>
           <p v-if="task.standard" class="criterion">{{ task.standard }}</p>
           <div class="task-bottom"><span><template v-if="task.minutes">{{ task.minutes }} 分钟</template><template v-if="page === 'archive' && task.completedOn"> · 完成于 {{ task.completedOn }}</template><template v-else-if="task.date && (page === 'plan' || task.date !== day)">{{ task.minutes ? ' · ' : '' }}{{ task.date }}</template></span><button class="start" :disabled="busy" @click="run(() => selectTask(task))">{{ task.done ? '查看记录' : task.outcome === 'blocked' ? '查看受阻' : '开始任务' }} <span aria-hidden="true">→</span></button></div>
@@ -620,9 +693,28 @@ onUnmounted(() => {
           <button class="primary" :disabled="busy">添加</button>
         </form>
       </section>
+      <section v-else-if="postponeTask" class="sheet" role="dialog" aria-modal="true" aria-labelledby="postpone-title">
+        <div class="sheet-head"><h2 id="postpone-title">推迟「{{ postponeTask.title }}」</h2><button class="close" aria-label="关闭" :disabled="busy" @click="dismissOverlay">×</button></div>
+        <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+        <form class="row" @submit.prevent="run(postpone)">
+          <DateField v-model="postponeDate" label="新日期" />
+          <button class="primary" :disabled="busy || postponeDate <= (postponeTask.date || today)">确认推迟</button>
+        </form>
+      </section>
+      <section v-else-if="removing" class="sheet" role="dialog" aria-modal="true" aria-labelledby="remove-title">
+        <div class="sheet-head"><h2 id="remove-title">{{ removing === 'reset' ? '重置工作台' : '删除所选任务' }}</h2><button class="close" aria-label="关闭" :disabled="busy" @click="dismissOverlay">×</button></div>
+        <p>{{ removing === 'reset' ? '所有计划及待办将从当前工作台移除，包括已完成任务。' : `将移除所选的 ${checkedTasks.length} 项。关联计划的剩余安排会随之更新。` }}</p>
+        <p>操作保留行动历史和本地文件。可撤销最近一次移除。</p>
+        <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+        <div class="row">
+          <button class="secondary" :disabled="busy" @click="dismissOverlay">返回</button>
+          <button class="primary" :disabled="busy" @click="run(() => removeTasks(removing!, checkedTasks))">{{ removing === 'reset' ? '确认重置' : '确认删除' }}</button>
+        </div>
+      </section>
       <section v-else class="sheet" role="dialog" aria-modal="true" aria-labelledby="preferences-title">
         <div class="sheet-head"><h2 id="preferences-title">设置</h2><button class="close" aria-label="关闭" :disabled="busy" @click="dismissOverlay">×</button></div>
         <p>外观跟随系统的浅色或深色模式。</p>
+        <button class="secondary" :disabled="busy" @click="preferencesOpen = false; removing = 'reset'">重置工作台</button>
         <button class="secondary agent-link" :disabled="busy" @click="run(connectAgent)">{{ connectionLabels[connection] }}</button>
         <p v-if="error" class="notice error" role="alert">{{ error }}</p>
         <p v-if="message" class="notice" role="status">{{ message }}</p>
