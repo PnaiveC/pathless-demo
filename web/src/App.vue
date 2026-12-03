@@ -21,7 +21,7 @@ const archivedTasks = ref<Task[]>([])
 const archiveMonth = ref(today.slice(0, 7))
 const archivePlan = ref('')
 const connection = ref<AgentState>('offline')
-const connectionLabels = { offline: 'Agent 未运行', available: '连接桌面 Agent', paired: 'Agent 已连接' }
+const connectionLabels = { offline: 'Agent 未运行', available: 'Agent 待连接', paired: 'Agent 已连接' }
 const agentAction = ref<'open' | 'template' | 'worksheet' | 'link'>()
 const filter = ref<'open' | 'all' | 'done' | 'blocked'>('open')
 const menuOpen = ref(false)
@@ -449,7 +449,7 @@ watch(overlayOpen, async open => {
   if (open) {
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     openerFallback = opener?.closest('.add-menu') ? document.querySelector('.add-wrap > button') :
-      opener?.closest('.profile-menu') ? document.querySelector('.person > button') : null
+      opener?.closest('.profile-menu') ? document.querySelector('.profile-trigger') : null
     document.body.classList.add('dialog-open')
     await nextTick()
     const target = overlay.value?.querySelector<HTMLElement>('[role="dialog"]')
@@ -515,7 +515,10 @@ onUnmounted(() => {
         <p v-if="!goals.some(goal => !goal.archived)" class="muted nav-empty">暂无计划</p>
       </nav>
       <div class="person" @click.stop>
-        <button class="nav-item" aria-controls="profile-menu" :aria-expanded="personOpen" @click="menuOpen = false; personOpen = !personOpen"><span aria-hidden="true">◉</span>个人中心</button>
+        <button class="nav-item agent-link" :disabled="busy" @click="personOpen = false; run(connectAgent)">
+          <span class="connection-dot" :data-state="connection" aria-hidden="true"></span><span role="status">{{ connectionLabels[connection] }}</span>
+        </button>
+        <button class="nav-item profile-trigger" aria-controls="profile-menu" :aria-expanded="personOpen" @click="menuOpen = false; personOpen = !personOpen"><span aria-hidden="true">◉</span>个人中心</button>
         <div id="profile-menu" v-show="personOpen" class="profile-menu">
           <button class="nav-item" @click="preferencesOpen = true; personOpen = false">设置 <span aria-hidden="true">›</span></button>
           <button class="nav-item" :disabled="busy" @click="run(logout)">退出登录</button>
@@ -579,7 +582,7 @@ onUnmounted(() => {
       <div v-if="listedTasks.length" class="task-groups">
         <section v-for="group in taskGroups" :key="group.label" class="task-group" :aria-label="group.label || '任务列表'">
           <h3 v-if="group.label" class="muted">{{ group.label }}</h3>
-          <div class="task-grid" :class="{ 'task-list': page !== 'plan' }">
+          <div class="task-grid">
         <article v-for="task in group.tasks" :key="task.id" class="task-card">
           <div class="task-meta"><span class="task-plan"><i></i>{{ planLabel(task.goalId) }}</span><span class="status" :class="{ ready: task.packReady && !task.done, done: task.done, blocked: task.outcome === 'blocked' }">{{ stateLabel(task) }}</span></div>
           <h3>{{ task.title }}</h3>
@@ -594,7 +597,7 @@ onUnmounted(() => {
 
     </main>
 
-    <div v-if="overlayOpen" ref="overlay" class="scrim" :class="{ centered: !active }" @click.self="dismissOverlay" @keydown.tab="containTab">
+    <div v-if="overlayOpen" ref="overlay" class="scrim" @click.self="dismissOverlay" @keydown.tab="containTab">
       <PlanEditor v-if="editor" :mode="editor" :goals="goals.filter(goal => !goal.archived)" :current-id="activeGoal" :today="today"
         :preview="getProposal" :confirm="applyProposal" @close="editor = undefined" @busy="busy = $event" />
       <TaskDetail v-else-if="active" :key="active.id" v-model:moved-date="newTaskDate" v-model:confirmed="selfConfirmed"
