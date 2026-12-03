@@ -1,15 +1,44 @@
 {
   "name": "pathless-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "productName": "Pathless Agent",
+  "description": "Desktop companion for the Pathless workbench",
+  "author": "Pathless",
   "private": true,
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test core.test.cjs",
-    "package:win": "electron-packager . PathlessAgent --platform=win32 --arch=x64 --out=dist --overwrite --ignore=core.test.cjs"
+    "test": "node --test *.test.cjs",
+    "package:win": "electron-builder --win nsis --x64"
   },
   "devDependencies": {
-    "@electron/packager": "19.0.1",
-    "electron": "40.8.0"
+    "electron": "40.8.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.pathless.agent",
+    "executableName": "PathlessAgent",
+    "files": [
+      "*.cjs",
+      "desktop.html",
+      "desktop.js",
+      "!*.test.cjs"
+    ],
+    "win": {
+      "target": "nsis",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "artifactName": "PathlessAgent-Setup-${version}.${ext}",
+      "include": "installer.nsh",
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": false,
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "dependencies": {
+    "fflate": "0.8.3",
+    "katex": "0.19.1"
   }
 }

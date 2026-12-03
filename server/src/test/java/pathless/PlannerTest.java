@@ -129,6 +129,51 @@ class PlannerTest {
         assertEquals(15, action.get("remaining"));
     }
 
+    @Test
+    void documentBasisSurvivesConfirmationAndCompletedTaskAppearsInArchive() throws Exception {
+        when(model.ask(anyString(), any())).thenReturn(json.readTree("""
+            {"title":"离散结构","route":"从关系到闭包","sourceBasis":"采用第 2 章的关系与闭包",
+             "tasks":[{"title":"算传递闭包","date":"%s","minutes":20,"standard":"给出关系矩阵",
+             "firstStep":"写出集合","exercise":"求三个点上的闭包"}]}
+            """.formatted(today)));
+        var attachment = Map.of("name", "课程大纲.pdf", "text", "第 2 章：关系与闭包；课堂自用备注");
+        var input = Map.<String, Object>of("idea", "复习离散结构", "source", attachment);
+        String key = UUID.randomUUID().toString();
+        var preview = (Map<?, ?>) planner.write(key, "POST", "plans", "preview", null, input);
+        assertEquals(preview, planner.write(key, "POST", "plans", "preview", null, input));
+        verify(model).ask(anyString(), argThat(value -> value instanceof Map<?, ?> fields && attachment.equals(fields.get("source"))));
+        assertFalse(preview.toString().contains("课堂自用备注"));
+        var goal = submit("plans", "confirm", null, Map.of("previewId", preview.get("id")));
+        assertEquals(Map.of("name", "课程大纲.pdf", "basis", "采用第 2 章的关系与闭包"), goal.get("source"));
+        var tasks = (List<?>) planner.read("tasks", null, null, today.toString());
+        String id = ((Map<?, ?>) tasks.getFirst()).get("id").toString();
+        submit("tasks", id, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 20));
+        var archive = (List<?>) planner.read("archive", null, null, today.withDayOfMonth(1).toString());
+        assertEquals(id, ((Map<?, ?>) archive.getFirst()).get("id"));
+        assertTrue(((List<?>) planner.read("archive", null, null, today.minusMonths(1).toString())).isEmpty());
+        var reopened = submit("tasks", id, "reopen", Map.of());
+        assertEquals(id, reopened.get("id"));
+        assertEquals(false, reopened.get("done"));
+        assertTrue(((List<?>) planner.read("archive", null, null, today.toString())).isEmpty());
+        assertEquals(2, ((List<?>) planner.read("tasks", id, "activities", null)).size());
+        submit("tasks", id, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 20));
+        assertEquals(1, ((List<?>) planner.read("archive", null, null, today.toString())).size());
+    }
+
+    @Test
+    void generatesOneWorksheetPerTaskRevision() throws Exception {
+        var task = submit("tasks", null, null, Map.of("title", "集合练习", "date", today.toString()));
+        String id = task.get("id").toString();
+        when(model.ask(anyString(), any())).thenReturn(json.readTree("""
+            {"title":"集合练习","problems":[{"question":"求交集","solution":"为空"},
+             {"question":"求并集","solution":"为全集"},{"question":"求补集","solution":"为空"}]}
+            """));
+        var first = submit("tasks", id, "worksheet", Map.of());
+        assertEquals(first, planner.read("tasks", id, "worksheet", null));
+        assertEquals(first, submit("tasks", id, "worksheet", Map.of()));
+        verify(model, times(1)).ask(anyString(), any());
+    }
+
     private Map<String, Object> goal(int minutes, int unplanned) {
         return submit("goals", null, null, Map.of("title", "Go 目标", "minutes", minutes, "outcome", "统计行数",
             "foundation", "基础语法", "start", today.toString(), "deadline", today.plusDays(1).toString(),

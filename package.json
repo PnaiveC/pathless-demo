@@ -1,0 +1,5 @@
+{
+  "name": "pathless",
+  "private": true,
+  "scripts": { "dev:local": "node web/dev-local.mjs" }
+}

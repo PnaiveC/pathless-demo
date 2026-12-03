@@ -1,20 +1,27 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import DateField from './components/DateField.vue'
+import SignIn from './components/SignIn.vue'
 import PlanEditor from './components/PlanEditor.vue'
 import TaskDetail from './components/TaskDetail.vue'
-import { clearPairing, previewTemplate } from './agentClient'
+import { agentState, clearPairing, localRequest, pairAgent, type AgentState, type LocalMaterial } from './agentClient'
+import { downloadMaterial } from './materialFiles'
 import { splitLinks, todayInShanghai } from './dates'
-import type { Activity, Assessment, Goal, Pack, Proposal, ResultForm, Review, Selection, Task } from './types'
+import type { Activity, Assessment, Goal, Pack, Proposal, ResultForm, Review, Selection, Task, Worksheet } from './types'
 const today = todayInShanghai()
 const goals = ref<Goal[]>([])
 const tasks = ref<Task[]>([])
 const activeGoal = ref('')
 const selected = computed(() => goals.value.find(goal => goal.id === activeGoal.value))
 const day = ref(today)
-const page = ref<'today' | 'plan'>('today')
+const page = ref<'today' | 'plan' | 'archive'>('today')
 const planTasks = ref<Task[]>([])
+const archivedTasks = ref<Task[]>([])
+const archiveMonth = ref(today.slice(0, 7))
+const archivePlan = ref('')
+const connection = ref<AgentState>('offline')
+const connectionLabels = { offline: 'Agent 未运行', available: '连接桌面 Agent', paired: 'Agent 已连接' }
 const filter = ref<'open' | 'all' | 'done' | 'blocked'>('open')
 const menuOpen = ref(false)
 const personOpen = ref(false)
@@ -28,6 +35,10 @@ const blockers = computed(() => onDate.value.filter(task => !task.done && task.o
 const percentage = computed(() => onDate.value.length ? Math.round(100 * completed.value / onDate.value.length) : 0)
 const displayDate = computed(() => new Intl.DateTimeFormat('zh-CN', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'Asia/Shanghai' }).format(new Date(day.value + 'T12:00:00+08:00')))
 const visibleTasks = computed(() => {
+  if (page.value === 'archive') {
+    return archivedTasks.value.filter(task => !archivePlan.value ||
+      (archivePlan.value === 'independent' ? !task.goalId : task.goalId === archivePlan.value))
+  }
   const list = page.value === 'plan' ? planTasks.value : tasks.value
   return list.filter(task => page.value === 'plan' || filter.value === 'all' ||
     (filter.value === 'open' && !task.done) || (filter.value === 'done' && task.date === day.value && task.done) ||
@@ -101,6 +112,12 @@ async function openPlan(id: string) {
   planTasks.value = data.tasks
 }
 
+async function openArchive() {
+  page.value = 'archive'
+  archivedTasks.value = []
+  archivedTasks.value = await api<Task[]>('/archive?date=' + archiveMonth.value + '-01')
+}
+
 async function evaluateTask() {
   if (!active.value || !result.value.notes.trim()) return
   const evidence = result.value.notes.trim()
@@ -109,6 +126,7 @@ async function evaluateTask() {
 }
 const password = ref('')
 const login = ref(false)
+const sessionReady = ref(false)
 const busy = ref(false)
 const error = ref('')
 const message = ref('')
@@ -118,6 +136,7 @@ const quickDate = ref(today)
 const active = ref<Task>()
 const history = ref<Activity[]>([])
 const pack = ref<Pack>()
+const worksheet = ref<Worksheet>()
 const review = ref<Review>()
 const revisedDeadline = ref('')
 const reschedule = ref<Record<string, string>>({})
@@ -134,7 +153,8 @@ async function api<T = void>(path: string, body?: object, method = 'POST', key =
   if (!response.ok) {
     if (response.status === 401) login.value = true
     const detail = await response.json().catch(() => ({}))
-    throw Object.assign(new Error(detail.message || '服务暂不可用，请重试'), { status: response.status })
+    const fallback = response.status === 401 && path === '/session' ? '密码不正确，请重试。' : '服务暂不可用，请重试'
+    throw Object.assign(new Error(detail.message || fallback), { status: response.status })
   }
   const text = await response.text()
   return (text ? JSON.parse(text) : undefined) as T
@@ -149,6 +169,23 @@ async function run(work: () => Promise<void>) {
   finally { busy.value = false }
 }
 
+async function initializeSession() {
+  await run(async () => {
+    try { await refresh() }
+    catch (failure) {
+      if ((failure as { status?: number }).status !== 401) throw failure
+    }
+    sessionReady.value = true
+  })
+}
+
+async function signIn() {
+  await api('/session', { password: password.value })
+  password.value = ''
+  login.value = false
+  await refresh()
+}
+
 async function refresh() {
   const [loadedGoals, loadedTasks] = await Promise.all([
     api<Goal[]>('/goals'), api<Task[]>('/tasks?date=' + encodeURIComponent(day.value)),
@@ -159,6 +196,17 @@ async function refresh() {
     planTasks.value = (await api<{ tasks: Task[] }>('/goals/' + activeGoal.value + '/overview')).tasks
   }
   if (!activeGoal.value) activeGoal.value = loadedGoals.find(goal => !goal.archived)?.id ?? ''
+  await startRequestedTask()
+}
+
+async function startRequestedTask() {
+  if (window.location.hash !== '#next-task') return
+  window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  page.value = 'today'
+  filter.value = 'open'
+  const task = visibleTasks.value.find(item => item.date === today && item.outcome !== 'blocked')
+  if (task) await selectTask(task)
+  else message.value = '今天没有可以开始的任务'
 }
 
 function changeGoal() {
@@ -178,8 +226,20 @@ async function selectTask(task: Task) {
   result.value.date = today
   activityKey.value = crypto.randomUUID()
   pack.value = undefined
-  history.value = await api<Activity[]>('/tasks/' + task.id + '/activities')
-  try { pack.value = await api<Pack>('/tasks/' + task.id + '/pack') }
+  worksheet.value = undefined
+  const taskPath = '/tasks/' + task.id
+  const [activities, materials, exercises] = await Promise.all([
+    api<Activity[]>(taskPath + '/activities'),
+    optionalMaterial<Pack>(taskPath + '/pack'),
+    optionalMaterial<Worksheet>(taskPath + '/worksheet'),
+  ])
+  history.value = activities
+  pack.value = materials
+  worksheet.value = exercises
+}
+
+async function optionalMaterial<T>(path: string) {
+  try { return await api<T>(path) }
   catch (e) { if ((e as { status?: number }).status !== 404) throw e }
 }
 
@@ -197,7 +257,8 @@ async function saveActivity() {
   const task = active.value
   if (!task || (result.value.outcome === 'done' && !selfConfirmed.value)) return
   await api('/tasks/' + task.id + '/activities', {
-    ...result.value, assessmentId: assessment.value && assessedEvidence.value === result.value.notes.trim() ? assessment.value.id : '',
+    ...result.value, notes: result.value.notes.trim(),
+    assessmentId: assessment.value && assessedEvidence.value === result.value.notes.trim() ? assessment.value.id : '',
     minutes: result.value.outcome === 'notDone' ? 0 : result.value.minutes,
   }, 'POST', activityKey.value)
   await selectTask(await api<Task>('/tasks/' + task.id))
@@ -256,22 +317,107 @@ async function copyTemplate() {
 
 async function sendTemplate() {
   if (!pack.value?.template || !pack.value.templatePath) return
-  const reply = await previewTemplate(pack.value.templatePath, pack.value.template)
-  message.value = reply.status === 'created' ? '已创建模板' : '已取消写入'
+  await saveLocal([{ name: pack.value.templatePath, data: pack.value.template, encoding: 'text' }])
 }
-onMounted(() => run(refresh))
+
+async function saveLocal(files: LocalMaterial[]) {
+  await saveTaskMaterial('/task/save', { files })
+}
+
+async function generateWorksheet() {
+  if (!active.value) return
+  worksheet.value = await api<Worksheet>('/tasks/' + active.value.id + '/worksheet', {})
+}
+
+async function saveWorksheet() {
+  if (worksheet.value) await saveTaskMaterial('/task/worksheet', { worksheet: worksheet.value })
+}
+
+async function saveTaskMaterial(route: string, material: object) {
+  const task = active.value
+  if (!task) return
+  const reply = await sendToDesktop<{ status: string }>(route, { ...desktopTask(task), ...material },
+    '请在桌面 Agent 预览材料并确认保存。首次使用需先确认连接。')
+  message.value = reply.status === 'created' ? '已保存到任务目录' : '已取消保存'
+}
+
+function desktopTask(task: Task) {
+  return { taskId: task.id, title: task.title, date: task.date, done: task.done, completedOn: task.completedOn, links: task.links }
+}
+
+async function sendToDesktop<T>(route: string, payload: object, pending: string) {
+  message.value = pending
+  try { return await localRequest<T>(route, payload) }
+  finally {
+    message.value = ''
+    await checkConnection()
+  }
+}
+
+async function openDesktopTask() {
+  const task = active.value
+  if (!task) return
+  try { await sendToDesktop('/task/desktop', desktopTask(task), '正在打开桌面 Agent…') }
+  catch (failure) {
+    if ((failure as { status?: number }).status === 404) throw new Error('此操作需要新版桌面 Agent。请更新安装后重试。')
+    throw failure
+  }
+  message.value = '已在桌面 Agent 打开任务。'
+}
+
+async function reopenTask() {
+  const task = active.value
+  if (!task) return
+  const reopened = await api<Task>('/tasks/' + task.id + '/reopen', {})
+  page.value = 'today'
+  day.value = today
+  filter.value = 'open'
+  await refresh()
+  await selectTask(reopened)
+  message.value = '已重新开始任务'
+}
+
+async function checkConnection() { connection.value = await agentState() }
+async function connectAgent() {
+  await checkConnection()
+  if (connection.value === 'offline') {
+    message.value = '请从开始菜单启动 Pathless Agent，再点此重试。'
+    return
+  }
+  if (connection.value === 'paired') {
+    message.value = 'Agent 已连接。打开任一任务即可发送到桌面。'
+    return
+  }
+  message.value = '请在桌面 Agent 确认连接。'
+  try { await pairAgent() }
+  finally { message.value = ''; await checkConnection() }
+  message.value = 'Agent 已连接。'
+}
+function followTrayLink() {
+  if (login.value || busy.value || window.location.hash !== '#next-task') return
+  day.value = today
+  void run(refresh)
+}
+let statusTimer: ReturnType<typeof setInterval>
+onMounted(() => {
+  void initializeSession()
+  void checkConnection()
+  window.addEventListener('hashchange', followTrayLink)
+  statusTimer = setInterval(checkConnection, 10000)
+})
+onUnmounted(() => {
+  clearInterval(statusTimer)
+  window.removeEventListener('hashchange', followTrayLink)
+})
 </script>
 
 <template>
-  <main v-if="login" class="login">
-    <form class="panel" @submit.prevent="run(async () => { await api('/session', { password }); login = false; password = ''; await refresh() })">
-      <div class="brand"><span class="brandmark">◈</span> Pathless</div>
-      <h1>登录待办</h1>
-      <p v-if="error" class="notice error" role="alert">{{ error }}</p>
-      <label>待办密码<input v-model="password" type="password" autocomplete="current-password" required></label>
-      <button class="primary" :disabled="busy">登录</button>
-    </form>
+  <main v-if="!sessionReady" class="session-status">
+    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-else role="status">正在连接工作台…</p>
+    <button v-if="error" class="secondary" @click="initializeSession">重试</button>
   </main>
+  <SignIn v-else-if="login" v-model="password" :busy="busy" :error="error" @submit="run(signIn)" />
 
   <div v-else class="shell" @keydown.esc="menuOpen = false; if (!busy) { editor = undefined; active = undefined }">
     <aside class="sidebar" :inert="!!(editor || active)">
@@ -285,11 +431,15 @@ onMounted(() => run(refresh))
       </div>
       <nav aria-label="待办导航">
         <button class="nav-item" :class="{ selected: page === 'today' }" @click="page = 'today'; filter = 'open'"><span class="nav-icon" aria-hidden="true">◫</span>今日</button>
+        <button class="nav-item" :class="{ selected: page === 'archive' }" :disabled="busy" @click="run(openArchive)">完成归档</button>
         <div class="nav-heading">已有计划</div>
         <button v-for="goal in goals.filter(goal => !goal.archived)" :key="goal.id" class="nav-item" :class="{ selected: page === 'plan' && activeGoal === goal.id }" :title="goal.title" :disabled="busy" @click="run(() => openPlan(goal.id))"><span class="plan-dot"></span><span class="truncate">{{ goal.title }}</span></button>
         <p v-if="!goals.some(goal => !goal.archived)" class="muted nav-empty">暂无计划</p>
       </nav>
       <div class="person">
+        <button class="nav-item agent-link" :disabled="busy" @click="run(connectAgent)">
+          <span class="connection-dot" :data-state="connection" aria-hidden="true"></span>{{ connectionLabels[connection] }}
+        </button>
         <button class="nav-item" :aria-expanded="personOpen" @click="personOpen = !personOpen"><span aria-hidden="true">◉</span>个人中心</button>
         <button v-if="personOpen" class="nav-item" :disabled="busy" @click="run(logout)">退出登录</button>
       </div>
@@ -297,9 +447,13 @@ onMounted(() => run(refresh))
 
     <main class="workspace" :inert="!!(editor || active)">
       <header class="workspace-head">
-        <div><p class="eyebrow">{{ page === 'today' ? displayDate : '计划明细' }}</p><h1>{{ page === 'today' ? '今日待办' : selected?.title }}</h1></div>
+        <div><p v-if="page !== 'archive'" class="eyebrow">{{ page === 'today' ? displayDate : '计划明细' }}</p><h1>{{ page === 'today' ? '今日待办' : page === 'archive' ? '完成归档' : selected?.title }}</h1></div>
         <DateField v-if="page === 'today'" :model-value="day" label="执行日" :disabled="busy" @update:model-value="day = $event; run(refresh)" />
-        <button v-else class="secondary" @click="startEditor('supplement')">＋ 补充计划</button>
+        <button v-else-if="page === 'plan'" class="secondary" @click="startEditor('supplement')">＋ 补充计划</button>
+        <div v-else class="row">
+          <label>完成月份 <input v-model="archiveMonth" type="month" :disabled="busy" @change="archiveMonth ||= today.slice(0, 7); run(openArchive)"></label>
+          <label>计划 <select v-model="archivePlan" aria-label="筛选计划"><option value="">全部</option><option value="independent">独立任务</option><option v-for="goal in goals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
+        </div>
       </header>
       <p v-if="error && !editor && !active" class="notice error" role="alert">{{ error }}</p>
       <p v-if="message && !editor && !active" class="notice" role="status">{{ message }}</p>
@@ -314,9 +468,10 @@ onMounted(() => run(refresh))
           <div class="progress"><progress :value="percentage" max="100" aria-label="完成进度"></progress><b>{{ percentage }}%</b></div>
         </div>
       </section>
-      <section v-else-if="selected" class="panel overview">
+      <section v-else-if="page === 'plan' && selected" class="panel overview">
         <p>{{ selected.outcome }}</p>
         <p v-if="selected.route">{{ selected.route }}</p>
+        <p v-if="selected.source" class="lines">资料依据 · {{ selected.source.name }}<br>{{ selected.source.basis }}</p>
         <p class="muted">截止 {{ selected.deadline }} · 每日预算 {{ selected.minutes }} 分钟</p>
         <ul v-if="selected.supplements?.length"><li v-for="(item, index) in selected.supplements" :key="index">{{ item }}</li></ul>
         <button class="secondary" :disabled="busy" @click="run(() => closeDay())">查看日结</button>
@@ -331,7 +486,7 @@ onMounted(() => run(refresh))
       </section>
 
       <div class="list-head">
-        <div><h2>{{ page === 'plan' ? '计划任务' : { open: '待完成任务', all: '所有任务', done: '已完成任务', blocked: '受阻任务' }[filter] }}</h2><p v-if="page === 'today' && pendingDescription && ['open', 'all'].includes(filter)" class="muted">另含 {{ pendingDescription }} 项逾期任务</p></div>
+        <div><h2>{{ page === 'plan' ? '计划任务' : page === 'archive' ? '已完成任务' : { open: '待完成任务', all: '所有任务', done: '已完成任务', blocked: '受阻任务' }[filter] }}</h2><p v-if="page === 'today' && pendingDescription && ['open', 'all'].includes(filter)" class="muted">另含 {{ pendingDescription }} 项逾期任务</p></div>
         <button v-if="page === 'today' && filter !== 'open'" class="text-button" @click="filter = 'open'">返回待完成</button>
       </div>
       <section v-if="visibleTasks.length" class="task-grid" aria-label="任务卡片">
@@ -361,10 +516,14 @@ onMounted(() => run(refresh))
         :preview="getProposal" :confirm="applyProposal" @close="editor = undefined" @busy="busy = $event" />
       <TaskDetail v-else-if="active" :key="active.id" v-model:moved-date="newTaskDate" v-model:confirmed="selfConfirmed"
         :task="active" :name="activeName" :busy="busy" :error="error" :message="message" :pack="pack"
-        :assessment="assessment" :history="history" :elapsed="elapsed" :form="result"
+        :assessment="assessment" :history="history" :elapsed="elapsed" :form="result" :worksheet="worksheet" :connection="connection"
         @close="active = undefined" @move="run(moveTask)" @assess="run(evaluateTask)" @invalidate="assessment = undefined; selfConfirmed = false"
         @save="run(saveActivity)" @prepare="run(() => prepare({ taskId: active?.id }))" @copy="run(copyTemplate)"
-        @agent="run(sendTemplate)" @feedback="run(() => startTask($event))" />
+        @agent="run(sendTemplate)" @feedback="run(() => startTask($event))"
+        @local="run(openDesktopTask)"
+        @download="run(async () => saveLocal(await downloadMaterial($event)))"
+        @worksheet="run(generateWorksheet)" @save-worksheet="run(saveWorksheet)"
+        @reopen="run(reopenTask)" />
     </div>
   </div>
 </template>
