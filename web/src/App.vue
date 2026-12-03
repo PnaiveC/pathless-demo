@@ -22,7 +22,7 @@ const archiveMonth = ref(today.slice(0, 7))
 const archivePlan = ref('')
 const connection = ref<AgentState>('offline')
 const connectionLabels = { offline: 'Agent 未运行', available: 'Agent 待连接', paired: 'Agent 已连接' }
-const agentAction = ref<'open' | 'template' | 'worksheet' | 'link'>()
+const agentAction = ref<'open' | 'worksheet' | 'link'>()
 const filter = ref<'open' | 'all' | 'done' | 'blocked'>('open')
 const menuOpen = ref(false)
 const personOpen = ref(false)
@@ -422,12 +422,6 @@ async function copyTemplate() {
   message.value = '已复制模板'
 }
 
-async function sendTemplate() {
-  if (!pack.value?.template || !pack.value.templatePath) return
-  agentAction.value = 'template'
-  await saveLocal([{ name: pack.value.templatePath, data: pack.value.template, encoding: 'text' }])
-}
-
 async function sendLink(url: string) {
   agentAction.value = 'link'
   message.value = '正在读取链接文件…'
@@ -470,6 +464,29 @@ async function sendToDesktop<T>(route: string, payload: object, pending: string)
   }
 }
 
+async function launchPractice() {
+  const task = active.value
+  if (!task) return
+  agentAction.value = 'open'
+  const materials = pack.value
+  const name = materials?.templatePath ?? 'README.md'
+  const data = materials?.template ?? [
+    '# ' + task.title,
+    materials?.firstStep ?? task.firstStep,
+    materials?.exercise ?? task.exercise,
+    task.standard ? '完成标准：' + task.standard : '',
+  ].filter(Boolean).join('\n\n')
+  try {
+    const reply = await sendToDesktop<{ status: 'opened' | 'saved' | 'cancelled' }>('/task/start',
+      { ...desktopTask(task), date: task.date ?? today, files: [{ name, encoding: 'text', data }] },
+      '首次创建时，请在桌面确认练习材料。')
+    message.value = { opened: '已打开练习目录。', saved: '材料已保存。未能打开目录，请重试。', cancelled: '已取消本地创建。' }[reply.status]
+  } catch (failure) {
+    if ((failure as { status?: number }).status === 404) throw new Error('打开练习目录需要 Pathless Agent 0.2.2 或更高版本。')
+    throw failure
+  }
+}
+
 async function openDesktopTask() {
   const task = active.value
   if (!task) return
@@ -502,7 +519,7 @@ async function connectAgent() {
     return
   }
   if (connection.value === 'paired') {
-    message.value = 'Agent 已连接。打开任一任务即可发送到桌面。'
+    message.value = 'Agent 已连接。可从任务里直接打开本地练习。'
     return
   }
   message.value = '请在桌面 Agent 确认连接。'
@@ -710,11 +727,11 @@ onUnmounted(() => {
         :preview="getProposal" :confirm="applyProposal" @close="editor = undefined" @busy="busy = $event" />
       <TaskDetail v-else-if="active" :key="active.id" v-model:moved-date="newTaskDate" v-model:confirmed="selfConfirmed"
         :task="active" :name="activeName" :busy="busy" :error="error" :message="message" :pack="pack"
-        :assessment="assessment" :history="history" :elapsed="elapsed" :form="result" :worksheet="worksheet" :connection="connection" :agent-action="agentAction"
+        :assessment="assessment" :history="history" :elapsed="elapsed" :form="result" :worksheet="worksheet" :agent-action="agentAction"
         @close="active = undefined" @move="run(moveTask)" @assess="run(evaluateTask)" @invalidate="assessment = undefined; selfConfirmed = false"
         @save="run(saveActivity)" @prepare="run(() => prepare({ taskId: active?.id }))" @copy="run(copyTemplate)"
-        @agent="run(sendTemplate)" @feedback="run(() => startTask($event))"
-        @local="run(openDesktopTask)"
+        @feedback="run(() => startTask($event))"
+        @launch="run(launchPractice)" @local="run(openDesktopTask)"
         @download="run(() => sendLink($event))"
         @worksheet="run(generateWorksheet)" @save-worksheet="run(saveWorksheet)"
         @reopen="run(reopenTask)" />

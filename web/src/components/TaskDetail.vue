@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { AgentState } from '../agentClient'
 import { extractPlanSource } from '../planSource'
 import DateField from './DateField.vue'
 import MinutesField from './MinutesField.vue'
@@ -8,14 +7,14 @@ import type { Activity, Assessment, Pack, Task, ResultForm, Worksheet } from '..
 
 const props = defineProps<{
   task: Task; name: string; busy: boolean; error: string; message: string; pack?: Pack
-  assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; connection: AgentState; worksheet?: Worksheet
-  agentAction?: 'open' | 'template' | 'worksheet' | 'link'
+  assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; worksheet?: Worksheet
+  agentAction?: 'open' | 'worksheet' | 'link'
 }>()
 const movedDate = defineModel<string>('movedDate', { required: true })
 const confirmed = defineModel<boolean>('confirmed', { required: true })
 const emit = defineEmits<{
-  close: []; move: []; assess: []; invalidate: []; save: []; prepare: []; copy: []; agent: []; feedback: [value: string]
-  local: []; download: [url: string]; worksheet: []; saveWorksheet: []; reopen: []
+  close: []; move: []; assess: []; invalidate: []; save: []; prepare: []; copy: []; feedback: [value: string]
+  launch: []; local: []; download: [url: string]; worksheet: []; saveWorksheet: []; reopen: []
 }>()
 
 const notesLimit = 4000
@@ -86,10 +85,8 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       <details v-if="pack.template">
         <summary>本地模板</summary><pre>{{ pack.template }}</pre><div class="row">
         <button class="secondary" :disabled="busy" @click="emit('copy')">复制模板</button>
-        <button v-if="task.date && pack.templatePath" class="secondary" :disabled="busy" @click="emit('agent')">发送模板到 Agent</button>
       </div></details>
-      <p v-if="agentAction === 'template' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
-    </div>
+      </div>
     <button v-if="!pack" class="secondary" :disabled="busy" @click="emit('prepare')">准备材料</button>
     <section class="resource">
       <h3>打印练习</h3>
@@ -105,8 +102,11 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       <p v-if="agentAction === 'worksheet' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </section>
     <section class="resource desktop-handoff">
-      <div><h3>桌面 Agent</h3><p class="muted">{{ connection === 'offline' ? '启动 Pathless Agent 后可在桌面管理本地材料。' : '在桌面预览、添加和打开此任务的本地文件。' }}</p></div>
-      <button class="secondary" :disabled="busy" @click="emit('local')">在 Agent 打开 <span aria-hidden="true">↗</span></button>
+      <button v-if="task.kind === 'coding' || pack?.template" class="primary" :disabled="busy" @click="emit('launch')">打开练习项目 <span aria-hidden="true">↗</span></button>
+      <details><summary>本地材料管理</summary>
+        <p class="muted">可预览、添加文件、重新关联目录或导出已完成的任务。</p>
+        <button class="secondary" :disabled="busy" @click="emit('local')">管理本地材料</button>
+      </details>
       <p v-if="agentAction === 'open' && (message || error)" class="notice handoff-status" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </section>
     <div v-if="!task.startFeedback && !task.done && pack" class="row feedback">
