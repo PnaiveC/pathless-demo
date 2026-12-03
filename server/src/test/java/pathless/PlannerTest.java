@@ -71,6 +71,41 @@ class PlannerTest {
     }
 
     @Test
+    void removesOnePlanOrAllPlansWhileKeepingIndependentTasksAndHistory() {
+        var first = goal(30, 0);
+        var second = goal(30, 0);
+        String firstId = first.get("id").toString();
+        String secondId = second.get("id").toString();
+        var planned = submit("tasks", null, null, Map.of("title", "已完成练习", "goalId", firstId,
+            "baseRevision", first.get("revision"), "date", today.toString(), "minutes", 20, "standard", "通过样例"));
+        String taskId = planned.get("id").toString();
+        submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 15));
+        submit("tasks", null, null, Map.of("title", "独立待办", "date", today.toString()));
+
+        assertThrows(ResponseStatusException.class,
+            () -> submit("workspace", "remove", null, Map.of("mode", "deletePlan", "goalId", firstId)));
+        assertEquals(Map.of("tasks", 1, "goals", 1), submit("workspace", "remove", null,
+            Map.of("mode", "deletePlan", "goalId", firstId, "confirmed", true)));
+        assertEquals(true, ((Map<?, ?>) planner.read("goals", firstId, null, null)).get("archived"));
+        assertNotEquals(true, ((Map<?, ?>) planner.read("goals", secondId, null, null)).get("archived"));
+        assertTrue(((List<?>) planner.read("archive", null, null, today.toString())).isEmpty());
+        submit("workspace", "undo", null, Map.of());
+        assertEquals(1, ((List<?>) planner.read("archive", null, null, today.toString())).size());
+
+        assertThrows(ResponseStatusException.class,
+            () -> submit("workspace", "remove", null, Map.of("mode", "resetPlans")));
+        assertEquals(Map.of("tasks", 1, "goals", 2), submit("workspace", "remove", null,
+            Map.of("mode", "resetPlans", "confirmed", true)));
+        var visible = (List<?>) planner.read("tasks", null, null, today.toString());
+        assertEquals(1, visible.size());
+        assertEquals("独立待办", ((Map<?, ?>) visible.getFirst()).get("title"));
+        submit("workspace", "undo", null, Map.of());
+        assertEquals(1, ((List<?>) planner.read("tasks", taskId, "activities", null)).size());
+        assertEquals(1, ((List<?>) planner.read("archive", null, null, today.toString())).size());
+        verifyNoInteractions(model);
+    }
+
+    @Test
     void canRestoreCancelledTasksAndAResetWithoutLosingActivities() {
         var goal = goal(30, 0);
         var task = submit("tasks", null, null, Map.of("title", "Go 练习", "goalId", goal.get("id"),

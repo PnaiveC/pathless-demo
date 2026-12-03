@@ -54,7 +54,8 @@ npm --prefix agent test
 ```
 
 - [项目基线与文档入口](docs/README.md)
-- [MVP 开发路线与验收](docs/05-development-roadmap-and-acceptance.md)
-- [AI 路线与日结用量对比](docs/performance/2026-12-03-ai-planning.md)
+- [开发交接与验收](docs/05-development-roadmap-and-acceptance.md)
+- [Web 与 Agent 组件和操作](docs/ui-inventory.md)
+- [AI 性能与用量记录](docs/performance/ai-performance.md)
 
-日期字段点击日期文字可选快捷期限，点右边日历可挑具体日期。「新建计划」支持从「一周后」等时间描述预填截止日。任务卡可推迟或取消，多选后可删除一批任务。「个人中心 → 设置」可重置工作台，把全部计划及待办移出，包括已完成任务。删除、取消和重置均保留行动及本地文件，可以撤销最近一次移除。
+日期文字打开快捷期限，日历按钮选择具体日期。「新建计划」支持从「一周后」等文字预填截止日。任务卡可推迟、取消或多选删除。侧栏计划旁的三点菜单可删除单个计划。「个人中心 → 设置 → 重置计划」移除所有当前计划及关联待办，保留独立待办。「重置工作台」还会移除独立待办。可以撤销最近一次移除。
