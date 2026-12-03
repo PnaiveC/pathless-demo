@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { AgentState } from '../agentClient'
 import { extractPlanSource } from '../planSource'
 import DateField from './DateField.vue'
 import MinutesField from './MinutesField.vue'
@@ -8,14 +7,14 @@ import type { Activity, Assessment, Pack, Task, ResultForm, Worksheet } from '..
 
 const props = defineProps<{
   task: Task; name: string; busy: boolean; error: string; message: string; pack?: Pack
-  assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; connection: AgentState; worksheet?: Worksheet
-  agentAction?: 'open' | 'template' | 'worksheet' | 'link'
+  assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; worksheet?: Worksheet
+  agentAction?: 'open' | 'worksheet' | 'link'
 }>()
 const movedDate = defineModel<string>('movedDate', { required: true })
 const confirmed = defineModel<boolean>('confirmed', { required: true })
 const emit = defineEmits<{
-  close: []; move: []; assess: []; invalidate: []; save: []; prepare: []; copy: []; agent: []; feedback: [value: string]
-  local: []; download: [url: string]; worksheet: []; saveWorksheet: []; reopen: []
+  close: []; move: []; assess: []; invalidate: []; save: []; prepare: []; copy: []; feedback: [value: string]
+  launch: []; local: []; download: [url: string]; worksheet: []; saveWorksheet: []; reopen: []
 }>()
 
 const notesLimit = 4000
@@ -86,10 +85,8 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       <details v-if="pack.template">
         <summary>本地模板</summary><pre>{{ pack.template }}</pre><div class="row">
         <button class="secondary" :disabled="busy" @click="emit('copy')">复制模板</button>
-        <button v-if="task.date && pack.templatePath" class="secondary" :disabled="busy" @click="emit('agent')">发送模板到 Agent</button>
       </div></details>
-      <p v-if="agentAction === 'template' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
-    </div>
+      </div>
     <button v-if="!pack" class="secondary" :disabled="busy" @click="emit('prepare')">准备材料</button>
     <section class="resource">
       <h3>打印练习</h3>
@@ -105,8 +102,11 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       <p v-if="agentAction === 'worksheet' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </section>
     <section class="resource desktop-handoff">
-      <div><h3>桌面 Agent</h3><p class="muted">{{ connection === 'offline' ? '启动 Pathless Agent 后可在桌面管理本地材料。' : '在桌面预览、添加和打开此任务的本地文件。' }}</p></div>
-      <button class="secondary" :disabled="busy" @click="emit('local')">在 Agent 打开 <span aria-hidden="true">↗</span></button>
+      <button v-if="task.kind === 'coding' || pack?.template" class="primary" :disabled="busy" @click="emit('launch')">打开练习项目 <span aria-hidden="true">↗</span></button>
+      <details><summary>本地材料管理</summary>
+        <p class="muted">可预览、添加文件、重新关联目录或导出已完成的任务。</p>
+        <button class="secondary" :disabled="busy" @click="emit('local')">管理本地材料</button>
+      </details>
       <p v-if="agentAction === 'open' && (message || error)" class="notice handoff-status" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </section>
     <div v-if="!task.startFeedback && !task.done && pack" class="row feedback">
@@ -116,21 +116,26 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
     <details v-if="!task.done" ref="resultPanel" class="quick result-record">
       <summary>记录结果</summary>
       <form class="stack" @submit.prevent="emit('save')">
-        <label>执行证据<textarea v-model="form.notes" rows="3" :maxlength="notesLimit" placeholder="如果不好判断做的怎么样或者希望有更准确评估、安排，您可补充相关记录，让我为您评估" @input="emit('invalidate')"></textarea></label>
-        <label>选取本地成果（TXT、Markdown 或 PDF）<input type="file" accept=".txt,.md,.pdf" :disabled="busy || readingEvidence" @change="readEvidence"></label>
-        <p v-if="evidenceError" class="notice error" role="alert">{{ evidenceError }}</p>
-        <section v-if="evidenceFile" class="resource stack">
-          <label>成果摘录 · {{ evidenceFile.name }}<textarea v-model="evidenceFile.text" :maxlength="evidenceRoom" rows="4" :disabled="busy"></textarea></label>
-          <p v-if="evidenceFile.truncated" class="muted">摘录有截取，可以在剩余 {{ evidenceRoom }} 字符内调整要提交的内容。</p>
-          <div class="row"><button type="button" class="secondary" :disabled="busy || !evidenceFile.text.trim() || evidenceFile.text.trim().length > evidenceRoom" @click="addEvidence">附到执行证据</button><button type="button" class="text-button" :disabled="busy" @click="evidenceFile = undefined">移除</button></div>
-        </section>
         <div class="row">
           <label>结果<select v-model="form.outcome" aria-label="结果"><option v-for="(label, value) in outcomes" :key="value" :value="value">{{ label }}</option></select></label>
           <MinutesField v-if="form.outcome !== 'notDone'" v-model="form.minutes" label="实际分钟" />
-          <label>感觉怎么样<select v-model="form.feeling" aria-label="感觉怎么样" @change="emit('invalidate')"><option value="">可选</option><option v-for="(label, value) in feelings" :key="value" :value="value">{{ label }}</option></select></label>
         </div>
-        <button v-if="task.standard" type="button" class="secondary" :disabled="busy || !form.notes.trim()" @click="emit('assess')">请 AI 按标准评估</button>
-        <div v-if="assessment" class="resource"><strong>{{ labels[assessment.verdict] }}</strong><p class="lines">{{ assessment.reason }}</p><p v-if="assessment.next" class="lines muted">{{ assessment.next }}</p></div>
+        <details class="resource">
+          <summary>补充成果、阻碍或难度（可选）</summary>
+          <div class="stack">
+            <label>感觉怎么样<select v-model="form.feeling" aria-label="感觉怎么样" @change="emit('invalidate')"><option value="">可选</option><option v-for="(label, value) in feelings" :key="value" :value="value">{{ label }}</option></select></label>
+            <label>执行证据<textarea v-model="form.notes" rows="3" :maxlength="notesLimit" placeholder="如果不好判断做的怎么样或者希望有更准确评估、安排，您可补充相关记录，让我为您评估" @input="emit('invalidate')"></textarea></label>
+            <label>选取本地成果（TXT、Markdown 或 PDF）<input type="file" accept=".txt,.md,.pdf" :disabled="busy || readingEvidence" @change="readEvidence"></label>
+            <p v-if="evidenceError" class="notice error" role="alert">{{ evidenceError }}</p>
+            <section v-if="evidenceFile" class="resource stack">
+              <label>成果摘录 · {{ evidenceFile.name }}<textarea v-model="evidenceFile.text" :maxlength="evidenceRoom" rows="4" :disabled="busy"></textarea></label>
+              <p v-if="evidenceFile.truncated" class="muted">摘录有截取，可以在剩余 {{ evidenceRoom }} 字符内调整要提交的内容。</p>
+              <div class="row"><button type="button" class="secondary" :disabled="busy || !evidenceFile.text.trim() || evidenceFile.text.trim().length > evidenceRoom" @click="addEvidence">附到执行证据</button><button type="button" class="text-button" :disabled="busy" @click="evidenceFile = undefined">移除</button></div>
+            </section>
+            <button v-if="task.standard" type="button" class="secondary" :disabled="busy || !form.notes.trim()" @click="emit('assess')">请 AI 按标准评估</button>
+            <div v-if="assessment" class="resource"><strong>{{ labels[assessment.verdict] }}</strong><p class="lines">{{ assessment.reason }}</p><p v-if="assessment.next" class="lines muted">{{ assessment.next }}</p></div>
+          </div>
+        </details>
         <label v-if="form.outcome === 'done'" class="check"><input v-model="confirmed" type="checkbox" required>{{ task.standard ? '我确认已达到任务标准' : '我确认已完成此任务' }}</label>
         <button class="primary" :disabled="busy">保存结果</button>
       </form>

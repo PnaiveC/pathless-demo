@@ -2,12 +2,15 @@
 import { computed, ref, watch } from 'vue'
 import DateField from './DateField.vue'
 import MinutesField from './MinutesField.vue'
-import { inferDeadline, splitLinks } from '../dates'
+import { dateAfter, inferDeadline, splitLinks } from '../dates'
 import { extractPlanSource, sourceTextLimit } from '../planSource'
-import type { Goal, Proposal, Selection } from '../types'
+import type { Adjustment, Goal, Proposal, RouteChoice, Selection } from '../types'
 
 const props = defineProps<{
   mode: 'new' | 'supplement'; goals: Goal[]; currentId: string; today: string
+  suggestRoutes: (input: object) => Promise<{ choices: RouteChoice[] }>
+  adjust: (id: string, idea: string) => Promise<Adjustment>
+  applyAdjustment: (id: string, draft: Adjustment, idea: string) => Promise<void>
   preview: (input: object) => Promise<Proposal>
   confirm: (id: string, selections: Selection[]) => Promise<void>
 }>()
@@ -15,43 +18,61 @@ const emit = defineEmits<{ close: []; busy: [value: boolean] }>()
 const goalId = ref(props.currentId)
 const idea = ref('')
 const foundation = ref('')
-const deadline = ref(props.mode === 'supplement' ? props.goals.find(goal => goal.id === goalId.value)?.deadline ?? props.today : props.today)
+const deadline = ref(props.mode === 'supplement' ? props.goals.find(goal => goal.id === goalId.value)?.deadline ?? props.today : dateAfter(props.today, 6))
 const explicitDate = ref(false)
 const links = ref('')
 const minutes = ref(45)
 const error = ref('')
 const pending = ref(false)
 const proposal = ref<Proposal>()
+const routes = ref<RouteChoice[]>([])
+const adjustment = ref<Adjustment>()
 const source = ref<Awaited<ReturnType<typeof extractPlanSource>>>()
 const sourceConfirmed = ref(false)
 const entries = ref<(Selection & { checked: boolean; linkText: string })[]>([])
 const chosen = computed(() => entries.value.filter(entry => entry.checked))
 const inferred = computed(() => !explicitDate.value && inferDeadline(idea.value, props.today) === deadline.value)
-watch([idea, foundation, links, minutes, goalId, deadline], () => { proposal.value = undefined })
-watch(() => source.value?.text, () => { proposal.value = undefined; sourceConfirmed.value = false })
+watch([idea, foundation, links, minutes, goalId, deadline], () => { proposal.value = undefined; routes.value = []; adjustment.value = undefined })
+watch(() => source.value?.text, () => { proposal.value = undefined; routes.value = []; sourceConfirmed.value = false })
 watch([idea, goalId], () => {
   if (!explicitDate.value) {
     deadline.value = inferDeadline(idea.value, props.today) ??
-      (props.mode === 'supplement' ? props.goals.find(goal => goal.id === goalId.value)?.deadline ?? props.today : props.today)
+      (props.mode === 'supplement' ? props.goals.find(goal => goal.id === goalId.value)?.deadline ?? props.today : dateAfter(props.today, 6))
   }
 })
 
-async function run(work: () => Promise<void>) {
+async function run(work: () => Promise<void>, closeOnSuccess = false) {
   pending.value = true
   error.value = ''
   emit('busy', true)
   try { await work() }
-  catch (e) { error.value = e instanceof Error ? e.message : String(e) }
+  catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+    return
+  }
   finally { pending.value = false; emit('busy', false) }
+  if (closeOnSuccess) emit('close')
+}
+
+function planInput() {
+  if (source.value && !sourceConfirmed.value) throw new Error('请先核对并确认使用提取的文字')
+  return {
+    idea: idea.value, foundation: foundation.value, deadline: deadline.value, links: splitLinks(links.value), minutes: minutes.value,
+    ...(source.value ? { source: { name: source.value.name, text: source.value.text } } : {}),
+  }
 }
 
 async function generate() {
-  if (source.value && !sourceConfirmed.value) throw new Error('请先核对并确认使用提取的文字')
-  const plan = await props.preview({
-    idea: idea.value, foundation: foundation.value, deadline: deadline.value, links: splitLinks(links.value),
-    ...(source.value ? { source: { name: source.value.name, text: source.value.text } } : {}),
-    ...(props.mode === 'supplement' ? { goalId: goalId.value } : { minutes: minutes.value }),
-  })
+  if (props.mode === 'supplement') {
+    adjustment.value = await props.adjust(goalId.value, idea.value)
+    return
+  }
+  routes.value = (await props.suggestRoutes(planInput())).choices
+  proposal.value = undefined
+}
+
+async function chooseRoute(choice: RouteChoice) {
+  const plan = await props.preview({ ...planInput(), routeSelection: choice.title + '。' + choice.approach + '。' + choice.tradeoff })
   entries.value = plan.tasks.map((task, index) => ({ index, checked: true, title: task.title,
     standard: task.standard ?? '', firstStep: task.firstStep ?? '', exercise: task.exercise ?? '', linkText: '' }))
   proposal.value = plan
@@ -65,6 +86,7 @@ async function selectSource(event: Event) {
   source.value = undefined
   sourceConfirmed.value = false
   proposal.value = undefined
+  routes.value = []
   await run(async () => { source.value = await extractPlanSource(file) })
 }
 
@@ -76,13 +98,13 @@ async function save() {
 
 <template>
   <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="editor-title">
-    <div class="sheet-head"><h2 id="editor-title">{{ mode === 'new' ? '新建计划' : '补充已有计划' }}</h2><button class="close" aria-label="关闭" :disabled="pending" @click="emit('close')">×</button></div>
+    <div class="sheet-head"><h2 id="editor-title">{{ mode === 'new' ? '新建计划' : '调整计划' }}</h2><button class="close" aria-label="关闭" :disabled="pending" @click="emit('close')">×</button></div>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <form class="stack" @submit.prevent="run(generate)">
       <label v-if="mode === 'supplement'">现有计划<select v-model="goalId" required :disabled="pending"><option disabled value="">请选择</option><option v-for="goal in goals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
-      <label>{{ mode === 'new' ? '想做什么？' : '想补充什么？' }}<textarea v-model.trim="idea" :disabled="pending" :placeholder="mode === 'new' ? '例如，备战一周后的算法考试' : '例如，我也想练几道难题'" rows="3" maxlength="4000" required></textarea></label>
-      <div class="row"><div>截止日 <DateField :model-value="deadline" :min="today" :disabled="pending" label="截止日" @update:model-value="explicitDate = true; deadline = $event"></DateField></div><p v-if="inferred" class="muted">已从描述推断，可修改。</p></div>
-      <details><summary>{{ mode === 'new' ? '添加链接或资料' : '添加链接' }}</summary><div class="stack">
+      <label>{{ mode === 'new' ? '想做什么？' : '有什么变化？' }}<textarea v-model.trim="idea" :disabled="pending" :placeholder="mode === 'new' ? '例如，备战一周后的算法考试' : '例如，加上标准输入练习，但这周总时间不变'" rows="3" maxlength="4000" required></textarea></label>
+      <div v-if="mode === 'new'" class="row"><div>截止日 <DateField :model-value="deadline" :min="today" :disabled="pending" label="截止日" @update:model-value="explicitDate = true; deadline = $event"></DateField></div><p v-if="inferred" class="muted">已从描述推断，可修改。</p></div>
+      <details v-if="mode === 'new'"><summary>添加链接或资料</summary><div class="stack">
       <label>计划链接 <textarea v-model="links" :disabled="pending" rows="2" placeholder="每行一个 HTTP 或 HTTPS 链接"></textarea></label>
       <template v-if="mode === 'new'">
         <label>计划资料（可选）<input type="file" accept=".txt,.md,.pdf" :disabled="pending" @change="selectSource"></label>
@@ -98,12 +120,28 @@ async function save() {
         <label>当前基础<input v-model.trim="foundation" :disabled="pending"></label>
         <MinutesField v-model="minutes" label="每天可用分钟" />
       </div></details>
-      <button class="primary" :disabled="pending">{{ pending && !proposal ? '正在梳理能力条目…' : proposal ? '重新生成路线' : '生成推荐路线' }}</button>
+      <button class="primary" :disabled="pending">{{ pending ? '正在生成…' : mode === 'new' ? '比较路线' : '预览计划变更' }}</button>
     </form>
-    <form v-if="proposal" class="resource" @submit.prevent="run(save)">
+    <section v-if="routes.length && !proposal" class="resource stack">
+      <article v-for="(choice, index) in routes" :key="index" class="proposal-task">
+        <h3>{{ choice.title }}</h3>
+        <p>{{ choice.approach }}</p><p class="muted">{{ choice.tradeoff }}</p>
+        <button type="button" class="secondary" :disabled="pending" @click="run(() => chooseRoute(choice))">选这条路线</button>
+      </article>
+    </section>
+    <section v-if="adjustment" class="resource stack">
+      <p>{{ adjustment.advice }}</p>
+      <ul v-if="adjustment.changes.length"><li v-for="(edit, index) in adjustment.changes" :key="index">
+        {{ edit.id ? (edit.withdrawn ? '移除 ' : '改期 ') + adjustment.titles[edit.id] : '新增 ' + edit.title }}<template v-if="edit.date"> · {{ edit.date }}</template>
+      </li></ul>
+      <button v-if="adjustment.changes.length" type="button" class="primary" :disabled="pending"
+        @click="run(() => applyAdjustment(goalId, adjustment!, idea), true)">应用变更</button>
+    </section>
+    <form v-if="proposal" class="resource" @submit.prevent="run(save, true)">
       <h3>{{ proposal.goal.title }}</h3><p class="lines">{{ proposal.route }}</p><p class="lines muted">{{ proposal.reason }}</p>
       <p v-if="proposal.goal.source" class="lines">资料依据 · {{ proposal.goal.source.name }}<br>{{ proposal.goal.source.basis }}</p>
-      <p class="muted">选择要练习的能力。确认后，系统按期限和预算分配待办。</p>
+      <ul><li v-for="entry in chosen" :key="entry.index">{{ entry.title }}</li></ul>
+      <details><summary>调整要安排的任务</summary>
       <label class="check"><input type="checkbox" :checked="chosen.length === entries.length" :indeterminate="chosen.length > 0 && chosen.length < entries.length" :disabled="pending" @change="entries.forEach(entry => entry.checked = ($event.target as HTMLInputElement).checked)">全选能力</label>
       <div v-for="entry in entries" :key="entry.index" class="proposal-task">
         <label class="check"><input v-model="entry.checked" type="checkbox" :disabled="pending">{{ entry.title }}</label>
@@ -115,7 +153,8 @@ async function save() {
           <label>待办链接 <textarea v-model="entry.linkText" :disabled="pending" placeholder="每行一个链接"></textarea></label>
         </div></details>
       </div>
-      <button class="primary" :disabled="pending || !chosen.length">确认并分配待办</button>
+      </details>
+      <button class="primary" :disabled="pending || !chosen.length">确认并安排待办</button>
     </form>
   </section>
 </template>

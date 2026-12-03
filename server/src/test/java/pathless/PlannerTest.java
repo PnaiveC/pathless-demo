@@ -33,6 +33,67 @@ class PlannerTest {
     }
 
     @Test
+    void adjustmentsApplyOnlyAfterConfirmationAndReuseUnchangedContext() throws Exception {
+        var goal = goal(30, 0);
+        String goalId = goal.get("id").toString();
+        var task = submit("tasks", null, null, Map.of("title", "Go 练习", "goalId", goalId,
+            "baseRevision", goal.get("revision"), "date", today.toString(), "minutes", 25, "standard", "通过样例"));
+        String id = task.get("id").toString();
+        when(model.ask(anyString(), any())).thenReturn(json.readTree("""
+            {"advice":"替换练习","changes":[{"id":"%s","withdrawn":true},
+              {"title":"标准输入","date":"%s","minutes":20,"standard":"通过样例","kind":"coding","firstStep":"读取 stdin"}]}
+            """.formatted(id, today)));
+        var input = Map.<String, Object>of("idea", "加标准输入，保持总时间");
+        var draft = submit("goals", goalId, "adjustments", input);
+        assertEquals(1, ((List<?>) planner.read("tasks", null, null, today.toString())).size());
+        var current = (Map<?, ?>) planner.read("goals", goalId, null, null);
+        planner.write(UUID.randomUUID().toString(), "PATCH", "tasks", id, null,
+            Map.of("baseRevision", current.get("revision"), "startFeedback", "ready"));
+        var repeated = submit("goals", goalId, "adjustments", input);
+        assertNotEquals(draft.get("baseRevision"), repeated.get("baseRevision"));
+        verify(model, times(1)).ask(anyString(), any());
+        submit("goals", goalId, "changes", Map.of("baseRevision", repeated.get("baseRevision"), "tasks", repeated.get("changes")));
+        var visible = (List<?>) planner.read("tasks", null, null, today.toString());
+        assertEquals(1, visible.size());
+        assertEquals("标准输入", ((Map<?, ?>) visible.getFirst()).get("title"));
+    }
+
+    @Test
+    void resetRejectsOlderPreviewEvenWhenWorkspaceWasEmpty() throws Exception {
+        when(model.ask(anyString(), any())).thenReturn(json.readTree("""
+            {"title":"Go","route":"学习语法","tasks":[{"title":"读 Go","date":"%s","minutes":15,
+                "standard":"通过样例","kind":"reading","firstStep":"打开样例","exercise":"运行一个示例"}]}
+            """.formatted(today)));
+        var preview = submit("plans", "preview", null, Map.of("idea", "学习 go"));
+        submit("workspace", "remove", null, Map.of("mode", "reset", "confirmed", true));
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+            () -> submit("plans", "confirm", null, Map.of("previewId", preview.get("id")))).getStatusCode().value());
+    }
+
+    @Test
+    void canRestoreCancelledTasksAndAResetWithoutLosingActivities() {
+        var goal = goal(30, 0);
+        var task = submit("tasks", null, null, Map.of("title", "Go 练习", "goalId", goal.get("id"),
+            "baseRevision", goal.get("revision"), "date", today.toString(), "minutes", 25, "standard", "通过样例"));
+        String id = task.get("id").toString();
+        submit("tasks", id, "activities", Map.of("date", today.toString(), "outcome", "partial",
+            "minutes", 10, "remaining", 15, "notes", "空文件待验证"));
+        assertEquals(1, submit("workspace", "remove", null, Map.of("mode", "cancel", "taskIds", List.of(id))).get("tasks"));
+        assertTrue(((List<?>) planner.read("tasks", null, null, today.toString())).isEmpty());
+        assertEquals(Map.of("available", true), planner.read("workspace", "undo", null, null));
+        submit("workspace", "undo", null, Map.of());
+        assertEquals(1, ((List<?>) planner.read("tasks", null, null, today.toString())).size());
+        assertThrows(ResponseStatusException.class,
+            () -> submit("workspace", "remove", null, Map.of("mode", "reset")));
+        assertEquals(1, submit("workspace", "remove", null, Map.of("mode", "reset", "confirmed", true)).get("goals"));
+        assertTrue(((List<?>) planner.read("tasks", null, null, today.toString())).isEmpty());
+        submit("workspace", "undo", null, Map.of());
+        assertEquals(1, ((List<?>) planner.read("tasks", id, "activities", null)).size());
+        assertEquals(1, ((List<?>) planner.read("tasks", null, null, today.toString())).size());
+        verifyNoInteractions(model);
+    }
+
+    @Test
     void recordsActivityOnceAndPreservesOriginalEstimateOnReschedule() {
         var goal = goal(45, 0);
         var task = submit("tasks", null, null, Map.of("title", "Go 练习", "goalId", goal.get("id"),
