@@ -69,7 +69,7 @@ class Workbench {
         return planner.write(key, request.getMethod(), kind, id, action, body);
     }
 
-    private void authorize(HttpServletRequest request) {
+    static void authorize(HttpServletRequest request) {
         var session = request.getSession(false);
         if (session == null || !Boolean.TRUE.equals(session.getAttribute("account"))) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请登录");

@@ -11,6 +11,13 @@ interface Records {
     @Select("SELECT body::text FROM workbench_record WHERE kind = #{kind} ORDER BY id")
     List<String> list(String kind);
 
+    @Select("""
+        SELECT body::text FROM workbench_record
+        WHERE (kind = 'worksheet' AND id = #{id})
+           OR (kind = 'generated-resource' AND starts_with(id, concat(#{id}, ':')))
+        """)
+    List<String> taskResources(String id);
+
     @Select("SELECT body::text FROM workbench_record WHERE kind = 'system' AND id = 'write-lock' FOR UPDATE")
     String lock();
 

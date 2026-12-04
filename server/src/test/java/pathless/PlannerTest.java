@@ -86,6 +86,8 @@ class PlannerTest {
         submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 15));
         submit("tasks", independentId, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 15));
         submit("tasks", null, null, Map.of("title", "独立待办", "date", today.toString()));
+        assertEquals(Map.of("goals", 2, "tasks", 1L), planner.read("workspace", "resetPlans", null, null));
+        assertEquals(Map.of("goals", 2, "tasks", 3L), planner.read("workspace", "reset", null, null));
 
         var unconfirmed = assertThrows(ResponseStatusException.class,
             () -> submit("workspace", "remove", null, Map.of("mode", "deletePlan", "goalId", firstId)));
@@ -96,6 +98,7 @@ class PlannerTest {
         assertEquals(true, ((Map<?, ?>) planner.read("goals", firstId, null, null)).get("archived"));
         assertNotEquals(true, ((Map<?, ?>) planner.read("goals", secondId, null, null)).get("archived"));
         assertEquals(Set.of(independentId), archiveTaskIds());
+        assertEquals(Map.of("goals", 1, "tasks", 0L), planner.read("workspace", "resetPlans", null, null));
         assertEquals(pack, planner.read("tasks", taskId, "pack", null));
         submit("workspace", "undo", null, Map.of());
         assertEquals(Set.of(taskId, independentId), archiveTaskIds());
@@ -326,7 +329,10 @@ class PlannerTest {
         var first = submit("tasks", id, "worksheet", Map.of());
         assertEquals(first, planner.read("tasks", id, "worksheet", null));
         assertEquals(first, submit("tasks", id, "worksheet", Map.of()));
+        assertEquals(first, planner.generate("worksheet", id, "", Map.of()));
         verify(model, times(1)).ask(anyString(), any());
+        planner.generate("worksheet", id, "", Map.of("regeneration", UUID.randomUUID().toString()));
+        verify(model, times(2)).ask(anyString(), any());
     }
 
     private Map<String, Object> goal(int minutes, int unplanned) {
