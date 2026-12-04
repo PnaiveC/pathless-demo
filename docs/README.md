@@ -7,5 +7,6 @@ Pathless 将开发学习目标转成可以直接开始的任务。用户选择�
 - [Web 与 Agent 组件和操作](ui-inventory.md)
 - [开发交接与验收](05-development-roadmap-and-acceptance.md)
 - [下一阶段设计评审](review.md)
+- [试用反馈迭代计划](2026-12-04-iteration-plan.md)
 - [AI 性能与用量记录](performance/ai-performance.md)
 - [前端开发技能](frontend-skills.md)
