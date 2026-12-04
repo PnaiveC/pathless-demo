@@ -40,4 +40,10 @@ class GenerationApi {
         Workbench.authorize(request);
         return queue.change(id, action);
     }
+
+    @PostMapping("/{id}/apply")
+    Map<String, Object> apply(@PathVariable String id, HttpServletRequest request) {
+        Workbench.authorize(request);
+        return queue.apply(id);
+    }
 }

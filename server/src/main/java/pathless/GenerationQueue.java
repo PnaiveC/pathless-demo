@@ -26,7 +26,7 @@ import org.springframework.web.server.ResponseStatusException;
 @EnableScheduling
 class GenerationQueue {
     private static final Set<String> PLAN_OPERATIONS = Set.of("routes", "plan");
-    private static final Set<String> TASK_OPERATIONS = Set.of("worksheet");
+    private static final Set<String> TASK_OPERATIONS = Set.of("worksheet", "notes", "scaffold", "supplement");
     private static final Set<String> ACTIVE = Set.of("queued", "running", "succeeded");
     private static final int MAX_ATTEMPTS = 3;
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(GenerationQueue.class);
@@ -48,7 +48,8 @@ class GenerationQueue {
     }
 
     List<Map<String, Object>> recent() {
-        return store.recent().stream().map(job -> view(job, false)).toList();
+        return store.recent().stream().filter(job -> !PLAN_OPERATIONS.contains(job.operation()) ||
+            !planner.confirmedDraft(job.subjectId())).map(job -> view(job, false)).toList();
     }
 
     Map<String, Object> get(String id) {
@@ -74,6 +75,7 @@ class GenerationQueue {
             if (!requestFingerprint.equals(previous.get().fingerprint())) throw conflict("请求标识已被使用");
             return view(required(previous.get().jobId()), true);
         }
+        if (plan && planner.confirmedDraft(subject)) throw conflict("此草稿已确认，请新建计划");
         String version = plan ? planner.planGenerationVersion(input) : planner.taskGenerationVersion(subject);
         if (plan && planner.links(input.get("links")).size() > SourceReader.MAX_LINKS) throw invalid("最多读取 5 条参考链接");
         String fingerprint = digest(requestFingerprint + "\n" + version);
@@ -106,6 +108,17 @@ class GenerationQueue {
         return view(required(id), true);
     }
 
+    @Transactional
+    public Map<String, Object> apply(String id) {
+        records.lock();
+        var job = locked(id);
+        if (!job.operation().equals("supplement")) throw conflict("此生成结果无需应用");
+        var prior = planner.appliedSupplement(id);
+        if (prior != null) return prior;
+        if (!job.status().equals("succeeded") || !current(job)) throw conflict("补充建议已失效，请重新生成");
+        return planner.applySupplement(id, job.subjectId(), job.result());
+    }
+
     @Scheduled(fixedDelay = 1000)
     void processNext() {
         store.expire();
@@ -133,6 +146,7 @@ class GenerationQueue {
             if (!required(job.id()).running(job.lease())) return;
             store.phase(job, "generating");
             var result = new LinkedHashMap<>(planner.generate(job.operation(), job.subjectId(), planner.workspaceGeneration(), input));
+            if (job.operation().equals("plan")) result.put("draftId", job.subjectId());
             result.putAll(sourceDetails);
             complete(job, result, "");
         } catch (ResponseStatusException failure) {

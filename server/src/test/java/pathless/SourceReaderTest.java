@@ -11,13 +11,14 @@ class SourceReaderTest {
     void capturesTitleAndReadableBodyWithoutScript() throws IOException {
         var page = SourceReader.parse("""
             <!doctype html><html><head><title>Vue &amp; Reactivity</title><script>headSecret()</script></head>
-            <body><main><h1>Using ref()</h1><p>A ref exposes its value through <code>.value</code>.</p>
+            <body><nav>Unrelated navigation</nav><main><h1>Using ref()</h1><p>A ref exposes its value through <code>.value</code>.</p>
             <script>bodySecret()</script></main></body></html>
             """);
         assertEquals("Vue & Reactivity", page.title());
         assertTrue(page.excerpt().contains("Using ref()"));
         assertTrue(page.excerpt().contains(".value"));
         assertFalse(page.excerpt().contains("Secret"));
+        assertFalse(page.excerpt().contains("Unrelated navigation"));
     }
 
     @Test

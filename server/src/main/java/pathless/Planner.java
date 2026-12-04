@@ -21,11 +21,13 @@ class Planner {
     private final Records records;
     private final ObjectMapper json;
     private final Model model;
+    private final PreparedResources resources;
 
     Planner(Records records, ObjectMapper json, Model model) {
         this.records = records;
         this.json = json;
         this.model = model;
+        this.resources = new PreparedResources(json, model);
     }
 
     void checkDatabase() {
@@ -76,6 +78,7 @@ class Planner {
             return get("pack", packId(get("tasks", id)));
         }
         if ("worksheet".equals(action) && kind.equals("tasks")) return get("worksheet", packId(get("tasks", id)));
+        if ("materials".equals(action) && kind.equals("tasks")) return materialResources(id);
         throw error(HttpStatus.NOT_FOUND, "入口不存在");
     }
 
@@ -601,6 +604,7 @@ class Planner {
             case "routes" -> routes(input);
             case "plan" -> preview(input, version);
             case "worksheet" -> worksheetPreview(subject);
+            case "notes", "scaffold", "supplement" -> generateResources(operation, subject, input);
             default -> throw invalid("生成类型无效");
         };
     }
@@ -608,6 +612,59 @@ class Planner {
     void publishGeneration(String operation, String subject, Map<String, Object> result) {
         if (operation.equals("plan")) put("preview", string(result, "id"), result);
         if (operation.equals("worksheet")) put("worksheet", packId(get("tasks", subject)), result);
+        if (Set.of("notes", "scaffold").contains(operation)) {
+            put("generated-resource", packId(get("tasks", subject)) + ":" + operation, result);
+        }
+    }
+
+    private List<Map<String, Object>> materialResources(String id) {
+        taskGenerationVersion(id);
+        String materialId = packId(get("tasks", id));
+        var prepared = new ArrayList<Map<String, Object>>();
+        for (String kind : List.of("notes", "scaffold", "supplement")) {
+            var resource = find("generated-resource", materialId + ":" + kind);
+            if (resource != null) prepared.add(resource);
+        }
+        return prepared;
+    }
+
+    private Map<String, Object> generateResources(String operation, String id, Map<String, Object> input) {
+        var task = get("tasks", id);
+        var context = new LinkedHashMap<String, Object>();
+        for (String field : List.of("title", "firstStep", "exercise", "standard", "kind")) context.put(field, string(task, field));
+        if (task.get("goalId") instanceof String goalId) {
+            var goal = get("goals", goalId);
+            context.put("plan", planSummary(goal));
+            context.put("webSources", webSources(goal));
+            context.put("source", goal.getOrDefault("source", Map.of()));
+        }
+        if (operation.equals("supplement")) context.put("request", required(input, "request"));
+        return resources.generate(operation, context);
+    }
+
+    Map<String, Object> appliedSupplement(String jobId) {
+        return find("generation-application", jobId);
+    }
+
+    Map<String, Object> applySupplement(String jobId, String taskId, Map<String, Object> result) {
+        var task = get("tasks", taskId);
+        if (Boolean.TRUE.equals(task.get("done"))) throw error(HttpStatus.CONFLICT, "此任务已完成");
+        var fields = new LinkedHashMap<String, Object>();
+        for (String key : List.of("firstStep", "exercise")) {
+            String value = string(result, key);
+            if (!value.isEmpty()) fields.put(key, value);
+        }
+        if (!fields.isEmpty()) {
+            if (task.get("goalId") instanceof String goalId) fields.put("baseRevision", get("goals", goalId).get("revision"));
+            task = singleTask(taskId, fields);
+        }
+        String notes = string(result, "notes");
+        if (!notes.isEmpty()) {
+            put("generated-resource", packId(task) + ":supplement", resources.supplementNotes(string(result, "summary"), notes));
+        }
+        var applied = Map.<String, Object>of("taskId", taskId, "contentRevision", count(task, "contentRevision"));
+        put("generation-application", jobId, applied);
+        return applied;
     }
 
     private Map<String, Object> confirm(Map<String, Object> input) {
@@ -634,7 +691,13 @@ class Planner {
         }
         preview.put("confirmedGoalId", goalId);
         put("preview", previewId, preview);
+        String draftId = string(preview, "draftId");
+        if (!draftId.isEmpty()) put("confirmed-draft", draftId, Map.of("goalId", goalId));
         return committed;
+    }
+
+    boolean confirmedDraft(String id) {
+        return find("confirmed-draft", id) != null;
     }
 
     private List<Map<String, Object>> selectedTasks(List<Map<String, Object>> candidates, Object raw,
@@ -1033,9 +1096,16 @@ class Planner {
     }
 
     private Map<String, Object> withPackStatus(Map<String, Object> task) {
-        task.put("packReady", find("pack", packId(task)) != null);
-        task.put("links", mergedLinks(task.get("links"), task.get("goalId") == null ? null
+        String id = packId(task);
+        var pack = find("pack", id);
+        var references = new LinkedHashSet<>(mergedLinks(task.get("links"), task.get("goalId") == null ? null
             : get("goals", string(task, "goalId")).get("links")));
+        task.put("links", List.copyOf(references));
+        if (pack != null && pack.get("reference") instanceof String reference) references.add(reference);
+        task.put("packReady", pack != null);
+        int generated = records.taskResources(id).stream().map(this::decode)
+            .mapToInt(resource -> resource.get("files") instanceof List<?> files ? files.size() : 1).sum();
+        task.put("materialCount", references.size() + generated + (pack != null && pack.containsKey("template") ? 1 : 0));
         return task;
     }
 

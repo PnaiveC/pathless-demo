@@ -179,11 +179,13 @@ class SourceReader {
 
     static Page parse(String html) throws IOException {
         var body = new StringBuilder();
+        var main = new StringBuilder();
         var title = new StringBuilder();
         new ParserDelegator().parse(new StringReader(html), new HTMLEditorKit.ParserCallback() {
             private boolean heading;
             private boolean inBody;
             private int ignored;
+            private int mainDepth;
 
             @Override public void handleStartTag(HTML.Tag tag, MutableAttributeSet attributes, int offset) {
                 if (tag == HTML.Tag.TITLE) heading = true;
@@ -200,10 +202,20 @@ class SourceReader {
             @Override public void handleText(char[] text, int offset) {
                 if (ignored != 0) return;
                 if (heading) title.append(text).append(' ');
-                else if (inBody && body.length() < MAX_BYTES) body.append(text).append(' ');
+                else if (inBody && body.length() < MAX_BYTES) {
+                    body.append(text).append(' ');
+                    if (mainDepth > 0) main.append(text).append(' ');
+                }
+            }
+
+            @Override public void handleSimpleTag(HTML.Tag tag, MutableAttributeSet attributes, int offset) {
+                boolean end = attributes.isDefined(HTML.Attribute.ENDTAG);
+                if (Set.of("main", "article").contains(tag.toString())) mainDepth = end ? Math.max(0, mainDepth - 1) : mainDepth + 1;
+                if (Set.of("nav", "footer", "aside").contains(tag.toString())) ignored = end ? Math.max(0, ignored - 1) : ignored + 1;
             }
         }, true);
-        return new Page(compact(title.toString(), 240), compact(body.toString(), MAX_EXCERPT));
+        var primary = compact(main.toString(), MAX_EXCERPT);
+        return new Page(compact(title.toString(), 240), primary.length() >= 20 ? primary : compact(body.toString(), MAX_EXCERPT));
     }
 
     private static String compact(String text, int limit) {
