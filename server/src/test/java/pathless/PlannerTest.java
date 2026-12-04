@@ -82,8 +82,10 @@ class PlannerTest {
         submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 15));
         submit("tasks", null, null, Map.of("title", "独立待办", "date", today.toString()));
 
-        assertThrows(ResponseStatusException.class,
+        var unconfirmed = assertThrows(ResponseStatusException.class,
             () -> submit("workspace", "remove", null, Map.of("mode", "deletePlan", "goalId", firstId)));
+        assertEquals(422, unconfirmed.getStatusCode().value());
+        assertEquals("请先确认删除或重置", unconfirmed.getReason());
         assertEquals(Map.of("tasks", 1, "goals", 1), submit("workspace", "remove", null,
             Map.of("mode", "deletePlan", "goalId", firstId, "confirmed", true)));
         assertEquals(true, ((Map<?, ?>) planner.read("goals", firstId, null, null)).get("archived"));
@@ -103,6 +105,28 @@ class PlannerTest {
         assertEquals(1, ((List<?>) planner.read("tasks", taskId, "activities", null)).size());
         assertEquals(1, ((List<?>) planner.read("archive", null, null, today.toString())).size());
         verifyNoInteractions(model);
+    }
+
+    @Test
+    void retryingAPlanDeletionReplaysItsReceiptEvenAfterUndo() {
+        var goal = goal(30, 0);
+        String goalId = goal.get("id").toString();
+        submit("tasks", null, null, Map.of("title", "计划练习", "goalId", goalId,
+            "baseRevision", goal.get("revision"), "date", today.toString(), "minutes", 20, "standard", "通过样例"));
+        var removal = Map.<String, Object>of("mode", "deletePlan", "goalId", goalId, "confirmed", true);
+        String operation = UUID.randomUUID().toString();
+
+        var receipt = planner.write(operation, "POST", "workspace", "remove", null, removal);
+        assertEquals(Map.of("tasks", 1, "goals", 1), receipt);
+        var archived = planner.read("goals", goalId, null, null);
+        assertEquals(receipt, planner.write(operation, "POST", "workspace", "remove", null, removal));
+        assertEquals(Map.of("tasks", 0, "goals", 0), submit("workspace", "remove", null, removal));
+        assertEquals(archived, planner.read("goals", goalId, null, null));
+        assertEquals(Map.of("tasks", 1, "goals", 1), submit("workspace", "undo", null, Map.of()));
+
+        assertEquals(receipt, planner.write(operation, "POST", "workspace", "remove", null, removal));
+        assertEquals(1, ((List<?>) planner.read("tasks", null, null, today.toString())).size());
+        assertEquals(Map.of("available", false), planner.read("workspace", "undo", null, null));
     }
 
     @Test

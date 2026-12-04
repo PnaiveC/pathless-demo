@@ -33,7 +33,7 @@ const preferencesOpen = ref(false)
 const postponeTask = ref<Task>()
 const postponeDate = ref(today)
 type Removal = { mode: 'delete' | 'reset' | 'resetPlans' } | { mode: 'deletePlan'; goal: Goal }
-const removing = ref<Removal>()
+const removing = ref<Removal & { key: string }>()
 const removalLabels = {
   delete: { title: '删除所选任务', confirm: '确认删除' },
   deletePlan: { title: '删除计划', confirm: '确认删除' },
@@ -120,8 +120,9 @@ async function postpone() {
   message.value = '已推迟到 ' + postponeDate.value
 }
 
-async function removeRecords(mode: 'cancel' | Removal['mode'], taskIds: string[] = [], goalId?: string) {
-  const change = await api<{ tasks: number; goals: number }>('/workspace/remove', { mode, taskIds, goalId, confirmed: mode !== 'cancel' })
+async function removeRecords(mode: 'cancel' | Removal['mode'], taskIds: string[] = [], goalId?: string, key?: string) {
+  const change = await api<{ tasks: number; goals: number }>('/workspace/remove',
+    { mode, taskIds, goalId, confirmed: mode !== 'cancel' }, 'POST', key)
   removing.value = undefined
   preferencesOpen.value = false
   stopSelection()
@@ -147,7 +148,7 @@ async function confirmRemoval() {
   const request = removing.value
   if (!request) return
   await removeRecords(request.mode, request.mode === 'delete' ? checkedTasks.value : [],
-    request.mode === 'deletePlan' ? request.goal.id : undefined)
+    request.mode === 'deletePlan' ? request.goal.id : undefined, request.key)
 }
 
 async function undoRemoval() {
@@ -266,7 +267,7 @@ const activityKey = ref(crypto.randomUUID())
 const newTaskDate = ref(today)
 const elapsed = computed(() => history.value.filter(item => item.outcome !== 'practice').reduce((sum, item) => sum + item.minutes, 0))
 
-async function api<T = void>(path: string, body?: object, method = 'POST', key = crypto.randomUUID()): Promise<T> {
+async function api<T = void>(path: string, body?: object, method = 'POST', key: string = crypto.randomUUID()): Promise<T> {
   const response = await fetch('/api/v1' + path, body === undefined ? { method: method === 'DELETE' ? 'DELETE' : 'GET' } : {
     method, headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body),
   })
@@ -281,6 +282,7 @@ async function api<T = void>(path: string, body?: object, method = 'POST', key =
 }
 
 async function run(work: () => Promise<void>) {
+  if (busy.value) return
   busy.value = true
   error.value = ''
   message.value = ''
@@ -587,10 +589,14 @@ function focusOverlay() {
   target?.focus({ preventScroll: true })
 }
 
+function requestRemoval(request: Removal) {
+  error.value = ''
+  removing.value = { ...request, key: crypto.randomUUID() }
+}
+
 async function requestReset(mode: 'reset' | 'resetPlans') {
   preferencesOpen.value = false
-  removing.value = { mode }
-  error.value = ''
+  requestRemoval({ mode })
   await nextTick()
   focusOverlay()
 }
@@ -668,7 +674,7 @@ onUnmounted(() => {
           <button class="nav-item plan-actions" :aria-label="'更多操作：' + goal.title" :aria-expanded="goalActions === goal.id"
             :aria-controls="'plan-actions-' + goal.id" :disabled="busy" @click.stop="menuOpen = false; personOpen = false; goalActions = goalActions === goal.id ? '' : goal.id"><span aria-hidden="true">•••</span></button>
           <ul v-show="goalActions === goal.id" :id="'plan-actions-' + goal.id" class="plan-action-list">
-            <li><button class="nav-item" :disabled="busy" @click.stop="error = ''; removing = { mode: 'deletePlan', goal }; goalActions = ''">删除计划</button></li>
+            <li><button class="nav-item" :disabled="busy" @click.stop="requestRemoval({ mode: 'deletePlan', goal }); goalActions = ''">删除计划</button></li>
           </ul>
         </div>
         <p v-if="!goals.some(goal => !goal.archived)" class="muted nav-empty">暂无计划</p>
@@ -752,7 +758,7 @@ onUnmounted(() => {
         <div v-if="visibleTasks.length" class="row">
           <template v-if="selecting">
             <button class="text-button" :disabled="busy" @click="checkedTasks = visibleTasks.map(task => task.id)">全选当前列表</button>
-            <button class="secondary" :disabled="busy || !checkedTasks.length" @click="error = ''; removing = { mode: 'delete' }">删除所选（{{ checkedTasks.length }}）</button>
+            <button class="secondary" :disabled="busy || !checkedTasks.length" @click="requestRemoval({ mode: 'delete' })">删除所选（{{ checkedTasks.length }}）</button>
             <button class="text-button" :disabled="busy" @click="stopSelection">完成选择</button>
           </template>
           <button v-else class="text-button" :disabled="busy" @click="selecting = true">批量管理</button>
