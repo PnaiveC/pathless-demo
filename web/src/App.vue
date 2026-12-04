@@ -11,6 +11,7 @@ import { dateAfter, splitLinks, todayInShanghai } from './dates'
 import type { Activity, Adjustment, Assessment, Goal, Pack, Proposal, ResultForm, Review, RouteChoice, Selection, Task, Worksheet } from './types'
 const today = todayInShanghai()
 const goals = ref<Goal[]>([])
+const activeGoals = computed(() => goals.value.filter(goal => !goal.archived))
 const tasks = ref<Task[]>([])
 const activeGoal = ref('')
 const selected = computed(() => goals.value.find(goal => goal.id === activeGoal.value))
@@ -126,13 +127,12 @@ async function removeRecords(mode: 'cancel' | Removal['mode'], taskIds: string[]
   removing.value = undefined
   preferencesOpen.value = false
   stopSelection()
-  if (mode === 'reset' || mode === 'resetPlans' || goalId === activeGoal.value) {
+  if (mode === 'reset' || mode === 'resetPlans' || (page.value === 'plan' && goalId === activeGoal.value)) {
     page.value = 'today'
     activeGoal.value = ''
     filter.value = 'open'
     review.value = undefined
   }
-  if (mode === 'resetPlans' || mode === 'reset' || goalId === archivePlan.value) archivePlan.value = ''
   await refresh()
   if (page.value === 'archive') await openArchive()
   message.value = {
@@ -321,7 +321,10 @@ async function refresh() {
   canUndo.value = undo.available
   goals.value = loadedGoals
   tasks.value = loadedTasks
-  if (activeGoal.value && !loadedGoals.some(goal => goal.id === activeGoal.value && !goal.archived)) {
+  if (archivePlan.value && archivePlan.value !== 'independent' && !activeGoals.value.some(goal => goal.id === archivePlan.value)) {
+    archivePlan.value = ''
+  }
+  if (activeGoal.value && !activeGoals.value.some(goal => goal.id === activeGoal.value)) {
     activeGoal.value = ''
     if (page.value === 'plan') page.value = 'today'
     changeGoal()
@@ -329,7 +332,7 @@ async function refresh() {
   if (page.value === 'plan' && activeGoal.value) {
     planTasks.value = (await api<{ tasks: Task[] }>('/goals/' + activeGoal.value + '/overview')).tasks
   }
-  if (!activeGoal.value) activeGoal.value = loadedGoals.find(goal => !goal.archived)?.id ?? ''
+  if (!activeGoal.value) activeGoal.value = activeGoals.value[0]?.id ?? ''
   await startRequestedTask()
 }
 
@@ -661,7 +664,7 @@ onUnmounted(() => {
         <button class="primary add" :aria-expanded="menuOpen" @click="personOpen = false; goalActions = ''; menuOpen = !menuOpen"><span aria-hidden="true">＋</span> 添加</button>
         <div v-if="menuOpen" class="add-menu">
           <button @click="startEditor('new')">新建计划</button>
-          <button :disabled="!goals.some(goal => !goal.archived)" @click="startEditor('supplement')">调整已有计划</button>
+          <button :disabled="!activeGoals.length" @click="startEditor('supplement')">调整已有计划</button>
           <button @click="menuOpen = false; quickOpen = true">添加想做的事</button>
         </div>
       </div>
@@ -669,7 +672,7 @@ onUnmounted(() => {
         <button class="nav-item today-nav" :class="{ selected: page === 'today' }" @click="page = 'today'; filter = 'open'"><span class="nav-icon" aria-hidden="true">◫</span>今日</button>
         <button class="nav-item" :class="{ selected: page === 'archive' }" :disabled="busy" @click="run(openArchive)">完成归档</button>
         <div class="nav-heading">已有计划</div>
-        <div v-for="goal in goals.filter(goal => !goal.archived)" :key="goal.id" class="plan-entry">
+        <div v-for="goal in activeGoals" :key="goal.id" class="plan-entry">
           <button class="nav-item plan-link" :class="{ selected: page === 'plan' && activeGoal === goal.id }" :title="goal.title" :disabled="busy" @click="run(() => openPlan(goal.id))"><span class="plan-dot" aria-hidden="true"></span><span class="truncate">{{ goal.title }}</span></button>
           <button class="nav-item plan-actions" :aria-label="'更多操作：' + goal.title" :aria-expanded="goalActions === goal.id"
             :aria-controls="'plan-actions-' + goal.id" :disabled="busy" @click.stop="menuOpen = false; personOpen = false; goalActions = goalActions === goal.id ? '' : goal.id"><span aria-hidden="true">•••</span></button>
@@ -677,7 +680,7 @@ onUnmounted(() => {
             <li><button class="nav-item" :disabled="busy" @click.stop="requestRemoval({ mode: 'deletePlan', goal }); goalActions = ''">删除计划</button></li>
           </ul>
         </div>
-        <p v-if="!goals.some(goal => !goal.archived)" class="muted nav-empty">暂无计划</p>
+        <p v-if="!activeGoals.length" class="muted nav-empty">暂无计划</p>
       </nav>
       <div class="person" @click.stop>
         <button class="nav-item agent-link" :disabled="busy" @click="personOpen = false; run(connectAgent)">
@@ -698,7 +701,7 @@ onUnmounted(() => {
         <button v-else-if="page === 'plan'" class="secondary" @click="startEditor('supplement')">调整计划</button>
         <div v-else class="row">
           <label>完成月份 <input v-model="archiveMonth" type="month" :disabled="busy" @change="archiveMonth ||= today.slice(0, 7); run(openArchive)"></label>
-          <label>计划 <select v-model="archivePlan" aria-label="筛选计划"><option value="">全部</option><option value="independent">独立任务</option><option v-for="goal in goals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
+          <label>计划 <select v-model="archivePlan" aria-label="筛选计划"><option value="">全部</option><option value="independent">独立任务</option><option v-for="goal in activeGoals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
         </div>
       </header>
       <p v-if="error && !editor && !active" class="notice error" role="alert">{{ error }}</p>
@@ -789,7 +792,7 @@ onUnmounted(() => {
     </main>
 
     <div v-if="overlayOpen" ref="overlay" class="scrim" @click.self="dismissOverlay" @keydown.tab="containTab">
-      <PlanEditor v-if="editor" :mode="editor" :goals="goals.filter(goal => !goal.archived)" :current-id="activeGoal" :today="today"
+      <PlanEditor v-if="editor" :mode="editor" :goals="activeGoals" :current-id="activeGoal" :today="today"
         :suggest-routes="suggestRoutes" :adjust="getAdjustment" :apply-adjustment="applyAdjustment"
         :preview="getProposal" :confirm="applyProposal" @close="editor = undefined" @busy="busy = $event" />
       <TaskDetail v-else-if="active" :key="active.id" v-model:moved-date="newTaskDate" v-model:confirmed="selfConfirmed"

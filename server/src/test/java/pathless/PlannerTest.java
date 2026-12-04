@@ -79,7 +79,12 @@ class PlannerTest {
         var planned = submit("tasks", null, null, Map.of("title", "已完成练习", "goalId", firstId,
             "baseRevision", first.get("revision"), "date", today.toString(), "minutes", 20, "standard", "通过样例"));
         String taskId = planned.get("id").toString();
+        var independent = submit("tasks", null, null, Map.of("title", "已完成独立练习", "date", today.toString()));
+        String independentId = independent.get("id").toString();
+        planner.write(UUID.randomUUID().toString(), "POST", "packs", "prepare", null, Map.of("taskId", taskId));
+        var pack = planner.read("tasks", taskId, "pack", null);
         submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 15));
+        submit("tasks", independentId, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 15));
         submit("tasks", null, null, Map.of("title", "独立待办", "date", today.toString()));
 
         var unconfirmed = assertThrows(ResponseStatusException.class,
@@ -90,21 +95,51 @@ class PlannerTest {
             Map.of("mode", "deletePlan", "goalId", firstId, "confirmed", true)));
         assertEquals(true, ((Map<?, ?>) planner.read("goals", firstId, null, null)).get("archived"));
         assertNotEquals(true, ((Map<?, ?>) planner.read("goals", secondId, null, null)).get("archived"));
-        assertTrue(((List<?>) planner.read("archive", null, null, today.toString())).isEmpty());
+        assertEquals(Set.of(independentId), archiveTaskIds());
+        assertEquals(pack, planner.read("tasks", taskId, "pack", null));
         submit("workspace", "undo", null, Map.of());
-        assertEquals(1, ((List<?>) planner.read("archive", null, null, today.toString())).size());
+        assertEquals(Set.of(taskId, independentId), archiveTaskIds());
 
         assertThrows(ResponseStatusException.class,
             () -> submit("workspace", "remove", null, Map.of("mode", "resetPlans")));
         assertEquals(Map.of("tasks", 1, "goals", 2), submit("workspace", "remove", null,
             Map.of("mode", "resetPlans", "confirmed", true)));
         var visible = (List<?>) planner.read("tasks", null, null, today.toString());
-        assertEquals(1, visible.size());
-        assertEquals("独立待办", ((Map<?, ?>) visible.getFirst()).get("title"));
+        assertEquals(2, visible.size());
+        assertTrue(visible.stream().map(Map.class::cast).allMatch(task -> task.get("goalId") == null));
+        assertEquals(Set.of(independentId), archiveTaskIds());
         submit("workspace", "undo", null, Map.of());
         assertEquals(1, ((List<?>) planner.read("tasks", taskId, "activities", null)).size());
-        assertEquals(1, ((List<?>) planner.read("archive", null, null, today.toString())).size());
+        assertEquals(pack, planner.read("tasks", taskId, "pack", null));
+        assertEquals(Set.of(taskId, independentId), archiveTaskIds());
         verifyNoInteractions(model);
+    }
+
+    @Test
+    void archiveHidesAnArchivedPlansLegacyCompletedTask() {
+        var goal = goal(30, 0);
+        String goalId = goal.get("id").toString();
+        var task = submit("tasks", null, null, Map.of("title", "已完成练习", "goalId", goalId,
+            "baseRevision", goal.get("revision"), "date", today.toString(), "minutes", 20, "standard", "通过样例"));
+        String taskId = task.get("id").toString();
+        submit("tasks", taskId, "activities", Map.of("date", today.toString(), "outcome", "done", "minutes", 15));
+        var activeGoal = (Map<?, ?>) planner.read("goals", goalId, null, null);
+        planner.write(UUID.randomUUID().toString(), "PATCH", "goals", goalId, null,
+            Map.of("baseRevision", activeGoal.get("revision"), "archived", true));
+
+        var oldTask = (Map<?, ?>) planner.read("tasks", taskId, null, null);
+        assertNotEquals(true, oldTask.get("withdrawn"));
+        assertTrue(archiveTaskIds().isEmpty());
+        assertTrue(((List<?>) planner.read("tasks", null, null, today.toString())).isEmpty());
+        assertEquals(1, ((List<?>) planner.read("tasks", taskId, "activities", null)).size());
+    }
+
+    private Set<Object> archiveTaskIds() {
+        var ids = new HashSet<>();
+        for (Object task : (List<?>) planner.read("archive", null, null, today.toString())) {
+            ids.add(((Map<?, ?>) task).get("id"));
+        }
+        return ids;
     }
 
     @Test

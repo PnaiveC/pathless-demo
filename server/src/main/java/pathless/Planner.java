@@ -11,6 +11,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.*;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,18 +42,15 @@ class Planner {
         }
         if (id == null && kind.equals("archive")) {
             var month = java.time.YearMonth.from(requestedDate == null ? today() : date(requestedDate)).toString();
-            return all("tasks").stream().filter(task ->
-                !Boolean.TRUE.equals(task.get("withdrawn")) && Boolean.TRUE.equals(task.get("done")) &&
+            return visibleTasks().filter(task ->
+                Boolean.TRUE.equals(task.get("done")) &&
                 completionDate(task).startsWith(month + "-"))
                 .sorted(Comparator.comparing(this::completionDate).reversed()).map(this::withPackStatus).toList();
         }
         if (id == null && kind.equals("tasks")) {
             var day = requestedDate == null ? today() : date(requestedDate);
-            return all("tasks").stream().filter(task ->
-                !Boolean.TRUE.equals(task.get("withdrawn")) &&
-                (task.get("goalId") == null || !Boolean.TRUE.equals(get("goals", string(task, "goalId")).get("archived"))) &&
-                (task.get("date") == null || string(task, "date").equals(day.toString()) ||
-                    (!Boolean.TRUE.equals(task.get("done")) && date(string(task, "date")).isBefore(day))))
+            return visibleTasks().filter(task -> task.get("date") == null || string(task, "date").equals(day.toString()) ||
+                (!Boolean.TRUE.equals(task.get("done")) && date(string(task, "date")).isBefore(day)))
                 .sorted(Comparator.comparing(task -> string(task, "date"))).map(this::withPackStatus).toList();
         }
         if (action == null && kind.equals("tasks")) return withPackStatus(get(kind, id));
@@ -77,6 +76,14 @@ class Planner {
         }
         if ("worksheet".equals(action) && kind.equals("tasks")) return get("worksheet", packId(get("tasks", id)));
         throw error(HttpStatus.NOT_FOUND, "入口不存在");
+    }
+
+    private Stream<Map<String, Object>> visibleTasks() {
+        var activeGoalIds = all("goals").stream()
+            .filter(goal -> !Boolean.TRUE.equals(goal.get("archived")))
+            .map(goal -> string(goal, "id")).collect(Collectors.toSet());
+        return all("tasks").stream().filter(task -> !Boolean.TRUE.equals(task.get("withdrawn")) &&
+            (task.get("goalId") == null || activeGoalIds.contains(string(task, "goalId"))));
     }
 
     private String completionDate(Map<String, Object> task) {
