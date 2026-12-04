@@ -306,6 +306,11 @@ async function signIn() {
   await api('/session', { password: password.value })
   rememberVisit()
   password.value = ''
+  page.value = 'today'
+  day.value = today
+  filter.value = 'open'
+  closeOverlays()
+  closeMenus()
   login.value = false
   await refresh()
 }
@@ -564,6 +569,10 @@ function followTrayLink() {
 }
 function dismissOverlay() {
   if (busy.value) return
+  closeOverlays()
+}
+
+function closeOverlays() {
   editor.value = undefined
   active.value = undefined
   quickOpen.value = false
