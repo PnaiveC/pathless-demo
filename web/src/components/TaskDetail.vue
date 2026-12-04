@@ -1,21 +1,39 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { extractPlanSource } from '../planSource'
-import DateField from './DateField.vue'
+import { activeGeneration, generationLabel } from '../generation'
 import MinutesField from './MinutesField.vue'
-import type { Activity, Assessment, Pack, Task, ResultForm, Worksheet } from '../types'
+import TaskMaterials from './TaskMaterials.vue'
+import type { Activity, Assessment, GenerationJob, MaterialBundle, MaterialOperation, Pack, Task, ResultForm, SupplementPreview, SyncState, Worksheet } from '../types'
 
 const props = defineProps<{
   task: Task; name: string; busy: boolean; error: string; message: string; pack?: Pack
   assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; worksheet?: Worksheet
-  agentAction?: 'open' | 'worksheet' | 'link'
+  agentAction?: 'open'; bundles: MaterialBundle[]; jobs: GenerationJob[]; supplement?: GenerationJob
+  syncState: SyncState; syncMessage: string; syncConflict: boolean
 }>()
-const movedDate = defineModel<string>('movedDate', { required: true })
 const confirmed = defineModel<boolean>('confirmed', { required: true })
 const emit = defineEmits<{
-  close: []; move: []; assess: []; invalidate: []; save: []; prepare: []; copy: []; feedback: [value: string]
-  launch: []; local: []; download: [url: string]; worksheet: []; saveWorksheet: []; reopen: []
+  close: []; assess: []; invalidate: []; save: []; prepare: []; start: []
+  launch: []; local: []; reopen: []; sync: []; alternate: []
+  generate: [operation: MaterialOperation, regenerate: boolean]; command: [id: string, action: 'cancel' | 'retry']
+  supplement: [request: string]; applySupplement: [id: string]
 }>()
+
+const executionPanel = ref<HTMLElement>()
+const supplementOpen = ref(false)
+const supplementRequest = ref('')
+const supplementPreview = computed(() => props.supplement?.status === 'succeeded' ? props.supplement.result as SupplementPreview | undefined : undefined)
+function openSupplement() {
+  supplementRequest.value ||= props.supplement?.input?.request ?? ''
+  supplementOpen.value = !supplementOpen.value
+}
+
+function startLearning() {
+  emit('start')
+  executionPanel.value?.focus({ preventScroll: true })
+  executionPanel.value?.scrollIntoView({ block: 'start' })
+}
 
 const notesLimit = 4000
 const evidenceFile = ref<{ name: string; text: string; truncated: boolean }>()
@@ -70,49 +88,23 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       <button class="close" aria-label="关闭" :disabled="busy" @click="emit('close')">×</button>
     </div></div>
     <p v-if="error && !agentAction" class="notice error" role="alert">{{ error }}</p><p v-if="message && !agentAction" class="notice" role="status">{{ message }}</p>
-    <div v-if="pack" class="resource">
-      <h3>开始执行</h3><p class="lines">{{ pack.firstStep }}</p><p class="lines">{{ pack.exercise }}</p>
+    <div class="resource" ref="executionPanel" tabindex="-1">
+      <h3>任务目标</h3><p class="lines">{{ pack?.firstStep || task.firstStep || task.title }}</p>
+      <p v-if="pack?.exercise || task.exercise" class="lines">{{ pack?.exercise || task.exercise }}</p>
     </div>
     <div v-if="task.standard" class="resource"><h3>完成标准</h3><p class="lines">{{ task.standard }}</p></div>
-    <section v-if="task.links?.length" class="resource">
-      <h3>相关链接</h3><ul class="links"><li v-for="link in task.links" :key="link"><a :href="link" target="_blank" rel="noopener noreferrer">{{ link }}</a>
-        <button v-if="task.date" class="text-button" :disabled="busy" @click="emit('download', link)">发送文件到 Agent</button></li></ul>
-      <p v-if="agentAction === 'link' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
-    </section>
-    <div v-if="pack && (pack.template || pack.reference)" class="resource">
-      <h3>资料与工具</h3>
-      <a v-if="pack.reference" :href="pack.reference" target="_blank" rel="noopener noreferrer">Go 官方参考</a>
-      <details v-if="pack.template">
-        <summary>本地模板</summary><pre>{{ pack.template }}</pre><div class="row">
-        <button class="secondary" :disabled="busy" @click="emit('copy')">复制模板</button>
-      </div></details>
-      </div>
-    <button v-if="!pack" class="secondary" :disabled="busy" @click="emit('prepare')">准备材料</button>
-    <section class="resource">
-      <h3>打印练习</h3>
-      <button v-if="!worksheet" class="secondary" :disabled="busy" @click="emit('worksheet')">生成练习单</button>
-      <template v-else>
-        <details><summary>{{ worksheet.title }} · AI 生成 · {{ worksheet.problems.length }} 道题</summary>
-          <ol><li v-for="(item, index) in worksheet.problems" :key="index" class="lines">{{ item.question }}
-            <details><summary>答案与解析</summary><p class="lines">{{ item.solution }}</p></details>
-          </li></ol>
-        </details>
-        <button v-if="task.date" class="secondary" :disabled="busy" @click="emit('saveWorksheet')">发送练习单到 Agent</button>
-      </template>
-      <p v-if="agentAction === 'worksheet' && (message || error)" class="notice" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
-    </section>
+    <TaskMaterials :task="task" :pack="pack" :worksheet="worksheet" :bundles="bundles" :jobs="jobs" :busy="busy"
+      :sync-state="syncState" :sync-message="syncMessage" :conflict="syncConflict"
+      @prepare="emit('prepare')" @sync="emit('sync')" @alternate="emit('alternate')"
+      @generate="(operation, regenerate) => emit('generate', operation, regenerate)" @command="(id, action) => emit('command', id, action)" />
     <section class="resource desktop-handoff">
-      <button v-if="task.kind === 'coding' || pack?.template" class="primary" :disabled="busy" @click="emit('launch')">打开练习项目 <span aria-hidden="true">↗</span></button>
+      <button v-if="task.kind === 'coding' || pack?.template" class="secondary" :disabled="busy" @click="emit('launch')">打开练习项目 <span aria-hidden="true">↗</span></button>
       <details><summary>本地材料管理</summary>
         <p class="muted">可预览、添加文件、重新关联目录或导出已完成的任务。</p>
         <button class="secondary" :disabled="busy" @click="emit('local')">管理本地材料</button>
       </details>
       <p v-if="agentAction === 'open' && (message || error)" class="notice handoff-status" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </section>
-    <div v-if="!task.startFeedback && !task.done && pack" class="row feedback">
-      <button class="text-button" :disabled="busy" @click="emit('feedback', 'ready')">能直接开始</button>
-      <select aria-label="还需准备的内容" :disabled="busy" @change="emit('feedback', ($event.target as HTMLSelectElement).value)"><option value="" selected disabled>还需准备</option><option>资料</option><option>文件</option><option>步骤</option><option>其他</option></select>
-    </div>
     <details v-if="!task.done" ref="resultPanel" class="quick result-record">
       <summary>记录结果</summary>
       <form class="stack" @submit.prevent="emit('save')">
@@ -143,7 +135,34 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
     <details v-if="history.length" class="quick"><summary>行动记录 · 实际 {{ elapsed }} 分钟</summary><ul>
       <li v-for="entry in history" :key="entry.id">{{ entry.date }} · {{ entry.outcome === 'practice' ? '历史复习记录' : outcomes[entry.outcome] }}<template v-if="entry.outcome !== 'reopened'"> · {{ entry.minutes }} 分钟 {{ entry.notes }}</template><p v-if="entry.assessment" class="muted">{{ labels[entry.assessment.verdict] }} · {{ entry.assessment.reason }}</p></li>
     </ul></details>
-    <details v-if="!task.done" class="quick"><summary>修改安排日期</summary><form class="row" @submit.prevent="emit('move')"><DateField v-model="movedDate" label="调整日期" /><button class="secondary" :disabled="busy || movedDate === task.date">保存日期</button></form></details>
+    <template v-if="!task.done">
+      <section v-if="supplementOpen" id="task-supplement" class="resource stack" aria-labelledby="task-supplement-title">
+        <h3 id="task-supplement-title">补充当前任务</h3>
+        <template v-if="supplement && activeGeneration(supplement)">
+          <p role="status">{{ generationLabel(supplement) }}</p>
+          <button type="button" class="text-button" :disabled="busy" @click="emit('command', supplement.id, 'cancel')">取消生成</button>
+        </template>
+        <template v-else>
+          <p v-if="supplement?.error" class="notice error">{{ supplement.error }}</p>
+          <div v-if="supplementPreview" class="stack">
+            <p><strong>{{ supplementPreview.summary }}</strong></p>
+            <p v-if="supplementPreview.firstStep" class="lines">第一步 · {{ supplementPreview.firstStep }}</p>
+            <p v-if="supplementPreview.exercise" class="lines">练习 · {{ supplementPreview.exercise }}</p>
+            <details v-if="supplementPreview.notes"><summary>预览补充资料</summary><p class="lines">{{ supplementPreview.notes }}</p></details>
+            <button type="button" class="primary" :disabled="busy" @click="emit('applySupplement', supplement!.id)">应用到当前任务</button>
+          </div>
+          <form v-else class="stack" @submit.prevent="emit('supplement', supplementRequest.trim())">
+            <label>想补充什么？<textarea v-model="supplementRequest" rows="3" maxlength="4000" :disabled="busy" placeholder="例如，补一个能看出变化的练习样例" required></textarea></label>
+            <div class="row"><button type="submit" class="secondary" :disabled="busy || !supplementRequest.trim()">生成修改预览</button>
+              <button v-if="supplement?.status === 'failed' || supplement?.status === 'cancelled'" type="button" class="text-button" :disabled="busy" @click="emit('command', supplement.id, 'retry')">重试</button></div>
+          </form>
+        </template>
+      </section>
+      <div class="task-preview-footer">
+        <button type="button" class="text-button" aria-controls="task-supplement" :aria-expanded="supplementOpen" @click="openSupplement">还需要补充？</button>
+        <button type="button" class="primary" :disabled="busy" @click="startLearning">开始学习</button>
+      </div>
+    </template>
     <button v-else class="secondary" :disabled="busy" @click="emit('reopen')">重新开始任务</button>
   </section>
 </template>
