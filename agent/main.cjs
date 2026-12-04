@@ -6,7 +6,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { validateTemplate, createTemplate } = require('./core.cjs')
 const { maxFileBytes, taskId, materialRequest, directory, saveFiles, materialFile, fileToOpen, exportTask,
-  loadSettings, saveSettings } = require('./task-files.cjs')
+  loadSettings, saveSettings, digest, batchExists, batchConflict, separateBatch } = require('./task-files.cjs')
 const { worksheetHtml, printWorksheet } = require('./worksheet.cjs')
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'pathless', privileges: {
@@ -76,10 +76,11 @@ async function confirmTaskSave(input, material, folder, worksheet) {
   const preview = {
     folder,
     files: material.files.map(file => file.name),
-    text: worksheet ? input.worksheet.problems.map((problem, index) =>
-      (index + 1) + '. ' + problem.question + '\n\n解析\n' + problem.solution).join('\n\n').slice(0, 12000) :
-      material.files.filter(file => /\.(md|txt|csv|json|[cm]?[jt]sx?|py|go|java)$/i.test(file.name))
-        .map(file => file.name + '\n' + file.bytes.subarray(0, 2000).toString('utf8')).join('\n\n').slice(0, 12000),
+    text: [material.files.filter(file => /\.(md|txt|csv|json|[cm]?[jt]sx?|vue|css|html|py|go|java)$/i.test(file.name))
+      .map(file => file.name + '\n' + file.bytes.subarray(0, 2000).toString('utf8')).join('\n\n'),
+    worksheet ? input.worksheet.problems.map((problem, index) =>
+      (index + 1) + '. ' + problem.question + '\n\n解析\n' + problem.solution).join('\n\n') : '']
+      .filter(Boolean).join('\n\n').slice(0, 12000),
   }
   let resolveDecision
   const decision = new Promise(resolve => { resolveDecision = resolve })
@@ -168,8 +169,11 @@ async function taskMaterials(route, input) {
     const available = await directory(existing.folder).then(() => true, () => false)
     if (!available) return { status: 'missing', files: [] }
     const files = await Promise.all(existing.files.map(name => materialFile(existing.folder, name).then(() => name, () => null)))
-    return { status: 'ready', files: files.filter(Boolean) }
+    const batches = (existing.batches ?? []).filter(batch => batch.saved && batch.files.every(file => files.includes(file.name)))
+      .map(batch => batch.id)
+    return { status: 'ready', files: files.filter(Boolean), batches }
   }
+  if (route === '/task/sync') return synchronizeMaterials(input, existing)
   const starting = route === '/task/start'
   if (starting && existing) {
     try {
@@ -219,7 +223,7 @@ async function taskMaterials(route, input) {
   const original = state
   const files = [...new Map([...(existing?.files ?? []), ...material.files.map(file => file.name)]
     .map(name => [name.toLowerCase(), name])).values()]
-  await updateState({ ...state, tasks: { ...state.tasks, [id]: { folder, files } } })
+  await updateState({ ...state, tasks: { ...state.tasks, [id]: { ...existing, folder, files } } })
   try { await saveFiles(folder, material.files) }
   catch (error) {
     await updateState(original)
@@ -232,6 +236,56 @@ async function taskMaterials(route, input) {
     } catch { return { status: 'saved' } }
   }
   return { status: 'created', files }
+}
+
+async function synchronizeMaterials(input, existing) {
+  if (typeof input.batchId !== 'string' || !/^[a-f0-9]{64}$/.test(input.batchId)) throw new Error('同步批次无效')
+  const worksheet = input.worksheet ? worksheetHtml(input.worksheet) : undefined
+  const supplied = Array.isArray(input.files) ? input.files : []
+  const material = materialRequest({ ...input, files: worksheet ? [
+    ...supplied, { name: '练习题与答案.pdf', encoding: 'text', data: '' },
+  ] : supplied })
+  const folder = existing?.folder ?? path.join(state.workspace, material.date, material.directory)
+  const signature = digest(JSON.stringify({
+    files: material.files.map(file => [file.name, digest(file.bytes)]), worksheet,
+  }))
+  const previous = (existing?.batches ?? []).find(batch => batch.id === input.batchId)
+  if (previous && previous.signature !== signature) throw new Error('同步内容已变化，请重新打开任务')
+  if (await batchExists(folder, previous)) {
+    if (!previous.saved) {
+      const batches = existing.batches.map(receipt => receipt.id === previous.id ? { ...receipt, saved: true } : receipt)
+      await updateState({ ...state, tasks: { ...state.tasks, [material.id]: { ...existing, batches } } })
+    }
+    return { status: 'synced' }
+  }
+
+  if (input.separateFolder === true) material.files = await separateBatch(folder, material.files, input.batchId)
+  if (await batchConflict(folder, material.files)) return { status: 'conflict' }
+  currentTask = { taskId: material.id, title: typeof input.title === 'string' ? input.title.slice(0, 300) : '',
+    date: material.date, done: input.done === true, completedOn: input.completedOn, links: input.links }
+  if (!await confirmTaskSave(input, material, folder, worksheet)) return { status: 'cancelled' }
+  if (worksheet) material.files.at(-1).bytes = await printWorksheet(BrowserWindow, worksheet)
+  if (!existing) {
+    await directory(state.workspace)
+    await directory(path.dirname(folder), true)
+    await directory(folder, true)
+  }
+  const original = state
+  const files = [...new Map([...(existing?.files ?? []), ...material.files.map(file => file.name)]
+    .map(name => [name.toLowerCase(), name])).values()]
+  const receipt = { id: input.batchId, signature, saved: false,
+    files: material.files.map(file => ({ name: file.name, digest: digest(file.bytes) })) }
+  const batches = [...(existing?.batches ?? []).filter(batch => batch.id !== input.batchId).slice(-19), receipt]
+  await updateState({ ...state, tasks: { ...state.tasks, [material.id]: { folder, files, batches } } })
+  try { await saveFiles(folder, material.files) }
+  catch (error) {
+    await updateState(original)
+    if (error.code === 'EEXIST') return { status: 'conflict' }
+    throw error
+  }
+  const saved = batches.map(batch => batch.id === receipt.id ? { ...receipt, saved: true } : batch)
+  await updateState({ ...state, tasks: { ...state.tasks, [material.id]: { folder, files, batches: saved } } })
+  return { status: 'synced' }
 }
 
 async function importTaskFiles() {
@@ -322,9 +376,10 @@ function reply(response, status, body) {
 async function readJson(request) {
   const chunks = []
   let size = 0
+  const materials = request.url === '/task/save' || request.url === '/task/sync'
   for await (const chunk of request) {
     size += chunk.length
-    if (size > (request.url === '/task/save' ? Math.ceil(maxFileBytes / 3) * 4 + 32768 : 80_000)) {
+    if (size > (materials ? Math.ceil(maxFileBytes / 3) * 4 + 32768 : 80_000)) {
       throw new Error('请求过大')
     }
     chunks.push(chunk)
@@ -382,15 +437,15 @@ const server = createServer(async (request, response) => {
     if (!paired(request)) {
       return reply(response, 401, '配对已失效，请重试')
     }
-    if (['/task', '/task/desktop', '/task/save', '/task/start', '/task/open', '/task/relink', '/task/worksheet', '/task/export'].includes(request.url)) {
-      updateDesktop = ['/task/save', '/task/start', '/task/worksheet'].includes(request.url)
+    if (['/task', '/task/desktop', '/task/save', '/task/start', '/task/open', '/task/relink', '/task/worksheet', '/task/export', '/task/sync'].includes(request.url)) {
+      updateDesktop = ['/task/save', '/task/start', '/task/worksheet', '/task/sync'].includes(request.url)
       const result = await taskMaterials(request.url, await readJson(request))
       if (updateDesktop) {
         await refreshDesktop().catch(() => {})
         updateDesktop = false
         const feedback = {
           created: '材料已保存。', saved: '材料已保存。未能打开目录，请重试。',
-          opened: '已打开练习目录。', cancelled: '已取消保存。',
+          opened: '已打开练习目录。', cancelled: '已取消保存。', synced: '资料已同步。',
         }
         desktopFeedback(feedback[result.status] || '')
       }
