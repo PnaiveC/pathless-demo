@@ -152,6 +152,7 @@ class Planner {
         if (selected.isEmpty() && goalsToArchive.isEmpty()) return Map.of("tasks", 0, "goals", 0);
         selected.forEach(task -> {
             task.put("withdrawn", true);
+            task.put("generationEpoch", uuid());
             put("tasks", string(task, "id"), task);
         });
         var archivedIds = goalsToArchive.stream().map(goal -> string(goal, "id")).toList();
@@ -403,6 +404,12 @@ class Planner {
     }
 
     private Map<String, Object> preview(Map<String, Object> input) {
+        var result = preview(input, workspaceGeneration());
+        put("preview", string(result, "id"), result);
+        return result;
+    }
+
+    private Map<String, Object> preview(Map<String, Object> input, String workspaceVersion) {
         String idea = required(input, "idea");
         String goalId = string(input, "goalId");
         var source = input.containsKey("source") ? planSource(input.get("source")) : Map.<String, String>of();
@@ -481,11 +488,9 @@ class Planner {
             goal.put("source", Map.of("name", source.get("name"), "basis", basis));
         }
         String previewId = uuid();
-        var preview = Map.<String, Object>of("id", previewId, "goal", goal, "goalId", goalId, "idea", idea,
+        return Map.<String, Object>of("id", previewId, "goal", goal, "goalId", goalId, "idea", idea,
             "route", response.path("route").asText(), "reason", response.path("reason").asText(), "tasks", clean,
-            "overloads", overloads(goal, combined), "workspaceGeneration", workspaceGeneration());
-        put("preview", previewId, preview);
-        return preview;
+            "overloads", overloads(goal, combined), "workspaceGeneration", workspaceVersion);
     }
 
     private Map<String, String> planSource(Object value) {
@@ -502,6 +507,13 @@ class Planner {
     }
 
     private Map<String, Object> worksheet(String taskId) {
+        String id = packId(get("tasks", taskId));
+        var result = worksheetPreview(taskId);
+        put("worksheet", id, result);
+        return result;
+    }
+
+    private Map<String, Object> worksheetPreview(String taskId) {
         var task = get("tasks", taskId);
         String id = packId(task);
         var existing = find("worksheet", id);
@@ -527,9 +539,7 @@ class Planner {
             problems.add(Map.of("question", worksheetText(problem.path("question").asText(), 1600),
                 "solution", worksheetText(problem.path("solution").asText(), 2200)));
         }
-        var result = Map.<String, Object>of("title", worksheetText(response.path("title").asText(), 100), "problems", problems);
-        put("worksheet", id, result);
-        return result;
+        return Map.of("title", worksheetText(response.path("title").asText(), 100), "problems", problems);
     }
 
     private String worksheetText(String value, int limit) {
@@ -537,9 +547,32 @@ class Planner {
         return value.strip();
     }
 
-    private String workspaceGeneration() {
+    String workspaceGeneration() {
         var generation = find("workspace", "generation");
         return generation == null ? "" : string(generation, "id");
+    }
+
+    String taskGenerationVersion(String id) {
+        var task = get("tasks", id);
+        if (Boolean.TRUE.equals(task.get("withdrawn")) || (task.get("goalId") instanceof String goalId &&
+            Boolean.TRUE.equals(get("goals", goalId).get("archived")))) {
+            throw error(HttpStatus.CONFLICT, "任务已撤下或归档");
+        }
+        return count(task, "contentRevision") + ":" + string(task, "generationEpoch");
+    }
+
+    Map<String, Object> generate(String operation, String subject, String version, Map<String, Object> input) {
+        return switch (operation) {
+            case "routes" -> routes(input);
+            case "plan" -> preview(input, version);
+            case "worksheet" -> worksheetPreview(subject);
+            default -> throw invalid("生成类型无效");
+        };
+    }
+
+    void publishGeneration(String operation, String subject, Map<String, Object> result) {
+        if (operation.equals("plan")) put("preview", string(result, "id"), result);
+        if (operation.equals("worksheet")) put("worksheet", packId(get("tasks", subject)), result);
     }
 
     private Map<String, Object> confirm(Map<String, Object> input) {
