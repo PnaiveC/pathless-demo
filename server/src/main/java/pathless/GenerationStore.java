@@ -85,9 +85,19 @@ class GenerationStore {
             """).param("fingerprint", fingerprint).query(this::job).optional();
     }
 
+    Optional<Job> previous(String fingerprint) {
+        return db.sql("""
+            SELECT * FROM generation_job WHERE fingerprint = :fingerprint
+            ORDER BY (status IN ('queued', 'running', 'succeeded')) DESC, created_at DESC LIMIT 1
+            """).param("fingerprint", fingerprint).query(this::job).optional();
+    }
+
     List<Job> recent() {
         return db.sql("""
-            SELECT * FROM generation_job ORDER BY (status IN ('queued', 'running')) DESC, updated_at DESC LIMIT 50
+            SELECT id, operation, subject_id, subject_version, fingerprint, status, phase, error, attempts, lease_token,
+                updated_at, jsonb_build_object('idea', left(input->>'idea', 100), 'goalId', input->>'goalId') AS input,
+                NULL::jsonb AS result
+            FROM generation_job ORDER BY (status IN ('queued', 'running')) DESC, updated_at DESC LIMIT 50
             """).query(this::job).list();
     }
 
@@ -98,7 +108,7 @@ class GenerationStore {
                 LIMIT 1 FOR UPDATE SKIP LOCKED
             )
             UPDATE generation_job AS job
-            SET status = 'running', phase = 'generating', attempts = attempts + 1,
+            SET status = 'running', phase = '', attempts = attempts + 1,
                 lease_token = :token, lease_until = now() + INTERVAL '2 minutes', updated_at = now()
             FROM candidate WHERE job.id = candidate.id RETURNING job.*
             """).param("token", token).query(this::job).optional();
@@ -110,6 +120,12 @@ class GenerationStore {
             SET status = 'failed', phase = '', error = '上一次生成中断，模型处理结果未知，可手动重试',
                 lease_token = NULL, lease_until = NULL, updated_at = now()
             WHERE status = 'running' AND lease_until < now()
+            """).update();
+    }
+
+    void prune() {
+        db.sql("""
+            DELETE FROM generation_job WHERE status NOT IN ('queued', 'running') AND updated_at < now() - INTERVAL '30 days'
             """).update();
     }
 

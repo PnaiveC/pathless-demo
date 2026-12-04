@@ -24,5 +24,5 @@ CREATE INDEX generation_job_lease ON generation_job (lease_until) WHERE status =
 CREATE TABLE generation_request (
     idempotency_key text PRIMARY KEY,
     fingerprint text NOT NULL,
-    job_id text NOT NULL REFERENCES generation_job(id)
+    job_id text NOT NULL REFERENCES generation_job(id) ON DELETE CASCADE
 );

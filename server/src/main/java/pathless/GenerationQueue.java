@@ -33,14 +33,16 @@ class GenerationQueue {
     private final GenerationStore store;
     private final Records records;
     private final Planner planner;
+    private final SourceReader sourceReader;
     private final ObjectMapper json;
     private final TransactionTemplate transactions;
 
-    GenerationQueue(GenerationStore store, Records records, Planner planner, ObjectMapper json,
+    GenerationQueue(GenerationStore store, Records records, Planner planner, SourceReader sourceReader, ObjectMapper json,
                     PlatformTransactionManager transactionManager) {
         this.store = store;
         this.records = records;
         this.planner = planner;
+        this.sourceReader = sourceReader;
         this.json = json;
         this.transactions = new TransactionTemplate(transactionManager);
     }
@@ -72,9 +74,10 @@ class GenerationQueue {
             if (!requestFingerprint.equals(previous.get().fingerprint())) throw conflict("请求标识已被使用");
             return view(required(previous.get().jobId()), true);
         }
-        String version = plan ? planner.workspaceGeneration() : planner.taskGenerationVersion(subject);
+        String version = plan ? planner.planGenerationVersion(input) : planner.taskGenerationVersion(subject);
+        if (plan && planner.links(input.get("links")).size() > SourceReader.MAX_LINKS) throw invalid("最多读取 5 条参考链接");
         String fingerprint = digest(requestFingerprint + "\n" + version);
-        var existing = store.existing(fingerprint);
+        var existing = store.previous(fingerprint);
         String id = existing.map(GenerationStore.Job::id).orElseGet(() -> UUID.randomUUID().toString());
         if (existing.isEmpty()) store.insert(id, operation, subject, version, fingerprint, input);
         store.remember(key, requestFingerprint, id);
@@ -109,13 +112,28 @@ class GenerationQueue {
         store.claim(UUID.randomUUID().toString()).ifPresent(this::process);
     }
 
+    @Scheduled(fixedDelay = 3_600_000)
+    void prune() {
+        store.prune();
+    }
+
     private void process(GenerationStore.Job job) {
         try {
             if (!current(job)) {
                 complete(job, null, "");
                 return;
             }
-            var result = planner.generate(job.operation(), job.subjectId(), job.subjectVersion(), job.input());
+            Map<String, Object> input = job.input();
+            var sourceDetails = new LinkedHashMap<String, Object>();
+            if (PLAN_OPERATIONS.contains(job.operation())) {
+                sourceDetails.putAll(sources(job));
+                input = new LinkedHashMap<>(job.input());
+                input.put("webSources", sourceDetails.getOrDefault("webSources", List.of()));
+            }
+            if (!required(job.id()).running(job.lease())) return;
+            store.phase(job, "generating");
+            var result = new LinkedHashMap<>(planner.generate(job.operation(), job.subjectId(), planner.workspaceGeneration(), input));
+            result.putAll(sourceDetails);
             complete(job, result, "");
         } catch (ResponseStatusException failure) {
             complete(job, null, failure.getReason() == null ? "生成失败" : failure.getReason());
@@ -123,6 +141,31 @@ class GenerationQueue {
             LOG.error("Generation {} failed", job.id(), failure);
             complete(job, null, "生成失败，请重试");
         }
+    }
+
+    private Map<String, Object> sources(GenerationStore.Job job) {
+        var links = planner.links(job.input().get("links"));
+        if (links.isEmpty()) return Map.of();
+        if (Boolean.TRUE.equals(job.input().get("useManualSource")) && job.input().get("source") instanceof Map<?, ?>) {
+            return Map.of();
+        }
+        String sourceJobId = text(job.input(), "sourceJobId");
+        if (job.operation().equals("plan") && !sourceJobId.isEmpty()) {
+            var previous = store.find(sourceJobId).filter(candidate -> candidate.operation().equals("routes") &&
+                candidate.subjectId().equals(job.subjectId()) && candidate.subjectVersion().equals(job.subjectVersion()) &&
+                candidate.status().equals("succeeded") && links.equals(planner.links(candidate.input().get("links"))));
+            if (previous.isPresent()) {
+                var result = previous.get().result();
+                return Map.of("webSources", result.getOrDefault("webSources", List.of()),
+                    "sourceWarnings", result.getOrDefault("sourceWarnings", List.of()));
+            }
+        }
+        store.phase(job, "reading_sources");
+        var extracted = sourceReader.read(links);
+        if (extracted.sources().isEmpty() && !(job.input().get("source") instanceof Map<?, ?>)) {
+            throw invalid("无法读取参考链接。请打开原网页，粘贴该网页的摘录后再生成");
+        }
+        return Map.of("webSources", extracted.sources(), "sourceWarnings", extracted.warnings());
     }
 
     private void complete(GenerationStore.Job job, Map<String, Object> result, String error) {
@@ -156,8 +199,11 @@ class GenerationQueue {
     }
 
     private boolean current(GenerationStore.Job job) {
-        if (PLAN_OPERATIONS.contains(job.operation())) return job.subjectVersion().equals(planner.workspaceGeneration());
-        try { return job.subjectVersion().equals(planner.taskGenerationVersion(job.subjectId())); }
+        try {
+            String current = PLAN_OPERATIONS.contains(job.operation()) ? planner.planGenerationVersion(job.input()) :
+                planner.taskGenerationVersion(job.subjectId());
+            return job.subjectVersion().equals(current);
+        }
         catch (ResponseStatusException failure) {
             if (Set.of(HttpStatus.NOT_FOUND, HttpStatus.CONFLICT).contains(failure.getStatusCode())) return false;
             throw failure;
