@@ -713,7 +713,7 @@ onUnmounted(() => {
           <label>计划 <select v-model="archivePlan" aria-label="筛选计划"><option value="">全部</option><option value="independent">独立任务</option><option v-for="goal in activeGoals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
         </div>
       </header>
-      <p v-if="error && !editor && !active" class="notice error" role="alert">{{ error }}</p>
+      <p v-if="error && !editor && !active && !removing" class="notice error" role="alert">{{ error }}</p>
       <p v-if="message && !editor && !active" class="notice" role="status">{{ message }}</p>
       <button v-if="canUndo" class="text-button" :disabled="busy" @click="run(undoRemoval)">撤销最近移除</button>
 
