@@ -1,8 +1,9 @@
 package pathless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -975,7 +976,7 @@ class Planner {
     private String contextDigest(Object context) {
         try {
             return sourceDigest(json.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsString(context));
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("无法生成上下文摘要", e);
         }
     }
@@ -1144,12 +1145,12 @@ class Planner {
 
     private Map<String, Object> decode(String value) {
         try { return json.readValue(value, new TypeReference<>() {}); }
-        catch (java.io.IOException e) { throw new IllegalStateException(e); }
+        catch (JacksonException e) { throw new IllegalStateException(e); }
     }
 
     private void put(String kind, String id, Object value) {
         try { records.put(kind, id, json.writeValueAsString(value)); }
-        catch (java.io.IOException e) { throw new IllegalStateException(e); }
+        catch (JacksonException e) { throw new IllegalStateException(e); }
     }
 
     private LocalDate today() { return LocalDate.now(ZoneId.of("Asia/Shanghai")); }

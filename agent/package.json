@@ -12,8 +12,8 @@
     "package:win": "electron-builder --win nsis --x64"
   },
   "devDependencies": {
-    "electron": "40.8.0",
-    "electron-builder": "26.18.0"
+    "electron": "45.6.1",
+    "electron-builder": "26.18.1"
   },
   "build": {
     "appId": "com.pathless.agent",

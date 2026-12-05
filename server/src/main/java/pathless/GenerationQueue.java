@@ -1,8 +1,8 @@
 package pathless;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -243,7 +243,7 @@ class GenerationQueue {
 
     private String canonical(Map<String, Object> input) {
         try { return json.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsString(input); }
-        catch (JsonProcessingException error) { throw invalid("生成输入无效"); }
+        catch (JacksonException error) { throw invalid("生成输入无效"); }
     }
 
     private String digest(String value) {

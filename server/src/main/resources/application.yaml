@@ -5,6 +5,8 @@ server:
     include-message: always
 
 spring:
+  jackson:
+    use-jackson2-defaults: true
   config:
     import: optional:file:.env[.properties]
   datasource:

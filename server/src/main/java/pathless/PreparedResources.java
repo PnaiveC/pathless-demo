@@ -1,8 +1,8 @@
 package pathless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.io.IOException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.time.Instant;
@@ -122,7 +122,7 @@ class PreparedResources {
     private void validatePackage(String value) {
         try {
             if (!json.readTree(value).isObject()) throw invalid("package.json 不是有效的项目配置");
-        } catch (IOException error) {
+        } catch (JacksonException error) {
             throw invalid("package.json 不是有效的项目配置");
         }
     }

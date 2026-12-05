@@ -1,8 +1,8 @@
 package pathless;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
@@ -157,11 +157,11 @@ class GenerationStore {
 
     private String encode(Map<String, Object> value) {
         try { return json.writeValueAsString(value); }
-        catch (JsonProcessingException error) { throw new IllegalStateException(error); }
+        catch (JacksonException error) { throw new IllegalStateException(error); }
     }
 
     private Map<String, Object> decode(String value) {
         try { return json.readValue(value, OBJECT); }
-        catch (JsonProcessingException error) { throw new IllegalStateException(error); }
+        catch (JacksonException error) { throw new IllegalStateException(error); }
     }
 }
