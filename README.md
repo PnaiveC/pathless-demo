@@ -4,13 +4,15 @@
 
 ## 本机运行
 
-需要 Java 21、Maven、Node.js 22.13 或更高版本，以及 Docker Compose。在仓库根目录启动 PostgreSQL，再启动后端。
+需要 Java 25 LTS、Maven、Node.js 26 LTS 和 Docker Compose。通过 `mvn -v` 与 `node -v` 确认终端使用的版本。在仓库根目录启动 PostgreSQL，再启动后端。
+
+升级 JDK 后，请彻底退出并重开终端和 IDE。若 `mvn -v` 仍显示 Java 21 或编译报 `不支持发行版本 25`，在当前 PowerShell 中把 `JAVA_HOME` 指向本机 JDK 25 安装目录，再运行 `mvn -v`。例如，Zulu 的默认路径为 `$env:JAVA_HOME = 'C:\Program Files\Zulu\zulu-25'`。在 IDE 中同时检查 Maven 导入和运行使用的 JDK，然后重新加载 `server/pom.xml`。
 
 ```powershell
 docker compose up -d db
 Set-Location server
 # 首次启动时执行 Copy-Item .env.example .env，然后按本机配置编辑 .env
-mvn spring-boot:run
+mvn -U spring-boot:run
 ```
 
 ```powershell
@@ -59,5 +61,6 @@ npm --prefix agent test
 - [开发交接与验收](docs/05-development-roadmap-and-acceptance.md)
 - [Web 与 Agent 组件和操作](docs/ui-inventory.md)
 - [AI 性能与用量记录](docs/performance/ai-performance.md)
+- [2026-12-05 依赖与开发环境升级](docs/archive/2026-12-05-dependency-upgrade.md)
 
 日期文字打开快捷期限，日历按钮选择具体日期。「新建计划」支持从「一周后」等文字预填截止日。待办卡三点菜单中的「编辑任务」可修改安排日期。侧栏计划旁的三点菜单可删除单个计划。个人中心的「重置计划」移除所有当前计划及关联待办，保留独立待办。「重置工作台」还会移除独立待办。个人中心可撤销最近一次移除。

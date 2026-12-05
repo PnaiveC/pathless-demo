@@ -10,3 +10,4 @@ Pathless 将开发学习目标转成可以直接开始的任务。用户选择�
 - [试用反馈迭代计划](2026-12-04-iteration-plan.md)
 - [AI 性能与用量记录](performance/ai-performance.md)
 - [前端开发技能](frontend-skills.md)
+- [2026-12-05 依赖与开发环境升级](archive/2026-12-05-dependency-upgrade.md)

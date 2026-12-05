@@ -14,7 +14,7 @@ flowchart LR
     A -->|系统默认应用| T((编辑器或阅读器))
 ```
 
-Web 使用 Vue 3、TypeScript 和 Vite。Spring Boot 统一校验计划与模型结果，持有模型凭据。PostgreSQL 经 MyBatis 按种类保存记录。Electron 和 Node.js 处理需要本机权限的操作。Web 对用户确认的资料提取文字。模型请求可包含这些文字，本地目录和配对令牌在设备内使用。
+Web 使用 Vue 3、TypeScript 和 Vite。服务端基于 Java 25 LTS 和 Spring Boot 4.1，统一校验计划与模型结果，持有模型凭据。PostgreSQL 17 按种类保存记录，Flyway 管理数据库迁移。Electron 和 Node.js 处理需要本机权限的操作，开发与 CI 使用 Node.js 26 LTS。Web 对用户确认的资料提取文字。模型请求可包含这些文字，本地目录和配对令牌在设备内使用。具体版本见[依赖升级记录](archive/2026-12-05-dependency-upgrade.md)。
 
 ## 记录与事务
 

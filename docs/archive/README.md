@@ -23,6 +23,7 @@
 | `06-ai-development-guide.md` | 如何让其他 AI 理解项目并协助编码 | 使用 AI 编码时 |
 | `07-decisions-and-open-questions.md` | 已确认决策、暂定建议和待确认事项 | 变更方案前 |
 | `AI_PROJECT_CONTEXT_PROMPT.md` | 可复制给新 AI 对话的项目背景提示词 | 新建 AI 对话时 |
+| [2026-12-05 依赖与开发环境升级](2026-12-05-dependency-upgrade.md) | Java、Node.js、服务端、Web 和 Agent 的升级记录 | 核对版本与验证结果时 |
 
 ## 3. 当前已确认的产品方向
 
@@ -73,4 +74,3 @@
 - 如果发生架构或产品决策，更新 `07-decisions-and-open-questions.md`。
 - 如果领域模型或 API 变化，更新 `04-domain-data-and-api.md`。
 - 保留旧决策的变更记录，不要静默覆盖重要决策。
-  

@@ -31,7 +31,7 @@
 | 编号 | 决策 | 状态 |
 | --- | --- | --- |
 | T-01 | Web：Vue 3 + TypeScript + Vite | 已确认 |
-| T-02 | 后端：Java + Spring Boot | 已确认 |
+| T-02 | 后端：Java + Spring Boot | 已确认。2026-12-05 更新至 [Java 25 LTS 和 Spring Boot 4.1](2026-12-05-dependency-upgrade.md) |
 | T-03 | 云端数据库：PostgreSQL | 已确认 |
 | T-04 | AI 第一版由 Java 后端直接调用模型 API | 当前基线 |
 | T-05 | 本地 Agent：Node.js + TypeScript | 当前基线 |
