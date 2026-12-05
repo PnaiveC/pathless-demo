@@ -7,11 +7,34 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 class PreparedResourcesTest {
     private final ObjectMapper json = new ObjectMapper();
     private final PreparedResources resources = new PreparedResources(json, mock(Model.class));
+
+    @Test
+    void rollbackRestoresLongerPromptsWithSameFileContract() {
+        var model = mock(Model.class);
+        var resources = new PreparedResources(json, model);
+        var context = Map.<String, Object>of("title", "练习");
+        var captor = org.mockito.ArgumentCaptor.forClass(String.class);
+        for (var args : Map.of("notes", List.of(file("学习资料.md", "# 资料")),
+                              "scaffold", List.of(file("README.md", "# 项目"), file("main.js", "console.log(1)"))).entrySet()) {
+            String operation = args.getKey();
+            when(model.ask(eq(operation), anyString(), eq(context))).thenReturn(
+                json.valueToTree(Map.of("summary", "练习", "files", args.getValue())));
+            when(model.routingEnabled()).thenReturn(true, false);
+            assertEquals(args.getValue(), resources.generate(operation, context).get("files"));
+            assertEquals(args.getValue(), resources.generate(operation, context).get("files"));
+        }
+        verify(model, times(4)).ask(anyString(), captor.capture(), eq(context));
+        var prompts = captor.getAllValues();
+        for (int index : List.of(0, 2)) assertTrue(prompts.get(index).length() < prompts.get(index + 1).length());
+        assertTrue(prompts.stream().anyMatch(prompt -> prompt.startsWith("为当前任务准备一份")));
+        assertTrue(prompts.stream().anyMatch(prompt -> prompt.startsWith("为当前任务准备一个")));
+    }
 
     @Test
     void retainsProjectTreeAndFileContents() {

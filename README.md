@@ -25,6 +25,8 @@ npm run dev:local
 
 模型接入使用兼容 Chat Completions 的端点。启动后端前在本机设置 `MODEL_URL`（完整 Chat Completions 端点，也可填服务根地址或 /v1 基础地址）、`MODEL_NAME` 和 `MODEL_API_KEY`。凭据仅由后端读取。无模型时仍可添加想做的事、查看计划和记录结果。AI 推荐路线和证据评估需要模型配置。
 
+支持的 DeepSeek 模型按场景配置思考档位。设置 `MODEL_REASONING_ROUTING_ENABLED=false` 并重启后端可恢复原请求参数和备料提示词。[配置与用量记录](docs/performance/ai-performance.md)
+
 一键联调启动 Web（5173）和开发版 Agent（17832），在 `.pathless-dev` 下隔离保存文件和配置。用 `PATHLESS_WEB_PORT`、`PATHLESS_API_PORT`、`PATHLESS_AGENT_PORT` 分别修改 Web、后端代理和 Agent 端口。单独运行 Web 可用 `npm --prefix web run dev`，默认连接安装版 Agent（17831）。
 
 在网页的任务详情点「打开练习项目」可进入本地任务目录。预览、添加文件和导出已完成任务放在「本地材料管理」中。以上流程请使用同一版本的 Web 与 Agent。

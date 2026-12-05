@@ -19,3 +19,11 @@ pathless:
   model-url: ${MODEL_URL}
   model-key: ${MODEL_API_KEY}
   model-name: ${MODEL_NAME}
+  reasoning:
+    enabled: ${MODEL_REASONING_ROUTING_ENABLED:true}
+    scenes:
+      routes: ${MODEL_REASONING_ROUTES:low}
+      plan-first: ${MODEL_REASONING_PLAN_FIRST:low}
+      plan-selected: ${MODEL_REASONING_PLAN_SELECTED:off}
+      notes: ${MODEL_REASONING_NOTES:off}
+      scaffold: ${MODEL_REASONING_SCAFFOLD:off}

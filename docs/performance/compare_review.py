@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def prompt(source, method):
     relevant = source[source.index(f"private Map<String, Object> {method}("):]
-    block = re.search(r'model.ask\("""(.*?)"""', relevant, flags=re.S).group(1)
+    block = re.search(r'model\.ask\((?:"[^"]+", )?"""(.*?)"""', relevant, flags=re.S).group(1)
     return "\n".join(line.strip() for line in block.strip().splitlines()) + "\n"
 
 
