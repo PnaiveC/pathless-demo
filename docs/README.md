@@ -6,6 +6,7 @@ Pathless 将开发学习目标转成可以直接开始的任务。用户选择�
 - [系统架构与接口边界](02-system-architecture.md)
 - [Web 与 Agent 组件和操作](ui-inventory.md)
 - [开发交接与验收](05-development-roadmap-and-acceptance.md)
+- [任务备料并行验收](2026-12-09-material-generation.md)
 - [下一阶段设计评审](review.md)
 - [试用反馈迭代计划](2026-12-04-iteration-plan.md)
 - [AI 性能与用量记录](performance/ai-performance.md)
