@@ -104,7 +104,14 @@ class GenerationStore {
     Optional<Job> claim(String token) {
         return db.sql("""
             WITH candidate AS (
-                SELECT id FROM generation_job WHERE status = 'queued' ORDER BY created_at, id
+                SELECT pending.id FROM generation_job AS pending
+                WHERE pending.status = 'queued' AND NOT EXISTS (
+                    SELECT 1 FROM generation_job AS earlier
+                    WHERE earlier.subject_id = pending.subject_id AND earlier.operation = pending.operation
+                      AND (earlier.status = 'running' OR (earlier.status = 'queued'
+                        AND (earlier.created_at, earlier.id) < (pending.created_at, pending.id)))
+                )
+                ORDER BY pending.created_at, pending.id
                 LIMIT 1 FOR UPDATE SKIP LOCKED
             )
             UPDATE generation_job AS job

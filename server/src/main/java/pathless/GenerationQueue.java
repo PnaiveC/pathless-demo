@@ -1,5 +1,6 @@
 package pathless;
 
+import jakarta.annotation.PreDestroy;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
@@ -12,6 +13,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -29,6 +34,7 @@ class GenerationQueue {
     private static final Set<String> TASK_OPERATIONS = Set.of("worksheet", "notes", "scaffold", "supplement");
     private static final Set<String> ACTIVE = Set.of("queued", "running", "succeeded");
     private static final int MAX_ATTEMPTS = 3;
+    private static final int WORKER_COUNT = 2;
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(GenerationQueue.class);
     private final GenerationStore store;
     private final Records records;
@@ -36,6 +42,9 @@ class GenerationQueue {
     private final SourceReader sourceReader;
     private final ObjectMapper json;
     private final TransactionTemplate transactions;
+    private final ExecutorService workers = Executors.newFixedThreadPool(WORKER_COUNT,
+        Thread.ofPlatform().name("pathless-generation-", 1).factory());
+    private final Semaphore availableWorkers = new Semaphore(WORKER_COUNT);
 
     GenerationQueue(GenerationStore store, Records records, Planner planner, SourceReader sourceReader, ObjectMapper json,
                     PlatformTransactionManager transactionManager) {
@@ -122,9 +131,30 @@ class GenerationQueue {
     }
 
     @Scheduled(fixedDelay = 1000)
-    void processNext() {
+    void dispatch() {
         store.expire();
-        store.claim(UUID.randomUUID().toString()).ifPresent(this::process);
+        int available = availableWorkers.availablePermits();
+        for (int slot = 0; slot < available && availableWorkers.tryAcquire(); slot++) {
+            try {
+                workers.execute(() -> {
+                    try {
+                        store.claim(UUID.randomUUID().toString()).ifPresent(this::process);
+                    } catch (RuntimeException failure) {
+                        LOG.error("Generation worker failed", failure);
+                    } finally {
+                        availableWorkers.release();
+                    }
+                });
+            } catch (RejectedExecutionException failure) {
+                availableWorkers.release();
+                if (!workers.isShutdown()) throw failure;
+            }
+        }
+    }
+
+    @PreDestroy
+    void stopWorkers() {
+        workers.shutdownNow();
     }
 
     @Scheduled(fixedDelay = 3_600_000)
