@@ -7,7 +7,8 @@ import PlanEditor from './components/PlanEditor.vue'
 import TaskDetail from './components/TaskDetail.vue'
 import { agentState, clearPairing, localRequest, pairAgent, type AgentState, type LocalMaterial } from './agentClient'
 import { splitLinks, todayInShanghai } from './dates'
-import { activeGeneration, generationLabel } from './generation'
+import { activeGeneration, generationLabel, isMaterialOperation } from './generation'
+import type { MaterialRequestState } from './generation'
 import type { Activity, Adjustment, Assessment, GenerationJob, GenerationOperation, Goal, MaterialBundle, MaterialOperation, Pack, ResultForm, Review, Selection, SyncState, Task, Worksheet } from './types'
 const today = todayInShanghai()
 const goals = ref<Goal[]>([])
@@ -223,7 +224,10 @@ async function logout() {
   activeGoal.value = ''
   page.value = 'today'
   resumedDraft.value = undefined
+  generationSession++
   generationJobs.value = []
+  materialRequests.value.clear()
+  awaitingMaterialRefresh.clear()
   login.value = true
 }
 async function openPlan(id: string) {
@@ -261,6 +265,10 @@ const pack = ref<Pack>()
 const worksheet = ref<Worksheet>()
 const bundles = ref<MaterialBundle[]>([])
 const generationJobs = ref<GenerationJob[]>([])
+let generationSession = 0
+const materialRequests = ref(new Map<string, MaterialRequestState>())
+const activeMaterialRequests = computed(() => materialRequests.value.get(active.value?.id ?? '') ?? {})
+const awaitingMaterialRefresh = new Set<string>()
 const supplement = ref<GenerationJob>()
 const activeResources = computed(() => generationJobs.value.filter(job => job.subjectId === active.value?.id && job.status !== 'stale'))
 const draftJobs = computed(() => {
@@ -322,20 +330,34 @@ async function api<T = void>(path: string, body?: object, method = 'POST', key: 
   return (text ? JSON.parse(text) : undefined) as T
 }
 
+function compareGenerationTimes(left: GenerationJob, right: GenerationJob) {
+  return left.updatedAt.slice(0, -1).localeCompare(right.updatedAt.slice(0, -1))
+}
+
 function rememberGeneration(job: GenerationJob) {
+  const previous = generationJobs.value.find(item => item.id === job.id)
+  if (previous && compareGenerationTimes(previous, job) > 0) return
+  if (isMaterialOperation(job.operation) && job.status === 'succeeded' && previous?.status !== 'succeeded') {
+    awaitingMaterialRefresh.add(job.subjectId)
+  }
   generationJobs.value = [job, ...generationJobs.value.filter(item => item.id !== job.id)]
-    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+    .sort((left, right) => compareGenerationTimes(right, left))
 }
 
 async function enqueueGeneration(operation: GenerationOperation, subjectId: string, input: object) {
+  const session = generationSession
   const job = await api<GenerationJob>('/generations', { operation, subjectId, input })
-  rememberGeneration(job)
-  if (operation === 'supplement') supplement.value = job
+  if (session === generationSession) {
+    rememberGeneration(job)
+    if (operation === 'supplement') supplement.value = job
+  }
   return job
 }
 
 async function generationCommand(id: string, action: 'cancel' | 'retry') {
+  const session = generationSession
   const job = await api<GenerationJob>(`/generations/${id}/${action}`, {})
+  if (session !== generationSession) return
   rememberGeneration(job)
   if (resumedDraft.value?.id === id) resumedDraft.value = job
   if (supplement.value?.id === id) supplement.value = job
@@ -350,12 +372,23 @@ let polling = false
 async function pollGenerations() {
   if (polling || login.value || !sessionReady.value) return
   polling = true
+  const session = generationSession
+  const before = new Map(generationJobs.value.map(job => [job.id, job]))
   try {
     const jobs = await api<GenerationJob[]>('/generations')
-    if (login.value) return
-    const completedMaterials = jobs.filter(job => job.status === 'succeeded' && ['notes', 'scaffold', 'worksheet'].includes(job.operation) &&
-      !generationJobs.value.some(previous => previous.id === job.id && previous.status === 'succeeded'))
-    generationJobs.value = jobs.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+    if (login.value || session !== generationSession) return
+    const current = new Map(generationJobs.value.map(job => [job.id, job]))
+    const merged = new Map(jobs.map(job => [job.id, job]))
+    for (const [id, local] of current) {
+      const remote = merged.get(id)
+      if (remote ? compareGenerationTimes(local, remote) > 0 : before.get(id) !== local) merged.set(id, local)
+    }
+    for (const job of merged.values()) {
+      if (isMaterialOperation(job.operation) && job.status === 'succeeded' && current.get(job.id)?.status !== 'succeeded') {
+        awaitingMaterialRefresh.add(job.subjectId)
+      }
+    }
+    generationJobs.value = [...merged.values()].sort((left, right) => compareGenerationTimes(right, left))
     const draft = resumedDraft.value
     if (editor.value && draft && jobs.some(job => job.id === draft.id && job.updatedAt !== draft.updatedAt)) {
       const updated = await api<GenerationJob>('/generations/' + draft.id)
@@ -366,10 +399,15 @@ async function pollGenerations() {
     if (activeId && (latestSupplement?.id !== supplement.value?.id || latestSupplement?.updatedAt !== supplement.value?.updatedAt)) {
       await loadSupplement(activeId)
     }
-    for (const id of new Set(completedMaterials.map(job => job.subjectId))) {
-      if (active.value?.id === id) await loadTaskMaterials(id)
-      await updateMaterialCount(id)
-    }
+    await Promise.allSettled([...awaitingMaterialRefresh].map(async id => {
+      awaitingMaterialRefresh.delete(id)
+      try {
+        if (active.value?.id === id) await loadTaskMaterials(id)
+        await updateMaterialCount(id)
+      } catch {
+        if (session === generationSession) awaitingMaterialRefresh.add(id)
+      }
+    }))
   } catch { /* The next poll recovers from a temporary network interruption. */ }
   finally { polling = false }
 }
@@ -567,9 +605,35 @@ async function finishDay(change: boolean) {
   if (future[0]?.date) await prepare({ goalId, date: future[0].date })
 }
 
+async function runMaterialRequest(taskId: string, operation: MaterialOperation, work: () => Promise<unknown>) {
+  const requests = materialRequests.value
+  if (!requests.has(taskId)) requests.set(taskId, {})
+  const state = requests.get(taskId)!
+  if (state[operation]?.pending) return
+  state[operation] = { pending: true, error: '' }
+  try {
+    await work()
+    delete state[operation]
+    if (!Object.keys(state).length && requests.get(taskId) === state) requests.delete(taskId)
+  } catch (failure) {
+    state[operation] = { pending: false, error: failure instanceof Error ? failure.message : String(failure) }
+  }
+}
+
 async function generateMaterial(operation: MaterialOperation, regenerate: boolean) {
-  if (!active.value) return
-  await enqueueGeneration(operation, active.value.id, regenerate ? { regeneration: crypto.randomUUID() } : {})
+  const taskId = active.value?.id
+  if (!taskId) return
+  await runMaterialRequest(taskId, operation, () =>
+    enqueueGeneration(operation, taskId, regenerate ? { regeneration: crypto.randomUUID() } : {}))
+}
+
+async function commandForTask(id: string, action: 'cancel' | 'retry') {
+  const job = generationJobs.value.find(item => item.id === id)
+  if (job && isMaterialOperation(job.operation)) {
+    await runMaterialRequest(job.subjectId, job.operation, () => generationCommand(id, action))
+  } else {
+    await run(() => generationCommand(id, action))
+  }
 }
 
 async function supplementTask(request: string) {
@@ -1019,12 +1083,11 @@ onUnmounted(() => {
       <TaskDetail v-else-if="active" :key="active.id" v-model:confirmed="selfConfirmed"
         :task="active" :name="activeName" :busy="busy" :error="error" :message="message" :pack="pack"
         :assessment="assessment" :history="history" :elapsed="elapsed" :form="result" :worksheet="worksheet" :agent-action="agentAction"
-        :bundles="bundles" :jobs="activeResources" :supplement="supplement" :sync-state="syncState" :sync-message="syncMessage" :sync-conflict="syncConflict"
+        :bundles="bundles" :jobs="activeResources" :material-requests="activeMaterialRequests" :supplement="supplement" :sync-state="syncState" :sync-message="syncMessage" :sync-conflict="syncConflict"
         @close="active = undefined" @assess="run(evaluateTask)" @invalidate="assessment = undefined; selfConfirmed = false"
         @save="run(saveActivity)" @prepare="run(() => prepare({ taskId: active?.id }))" @start="run(() => startTask('ready'))"
         @launch="run(launchPractice)" @local="run(openDesktopTask)"
-        @generate="(operation, regenerate) => run(() => generateMaterial(operation, regenerate))"
-        @command="(id, action) => run(() => generationCommand(id, action))"
+        @generate="generateMaterial" @command="commandForTask"
         @supplement="request => run(() => supplementTask(request))" @apply-supplement="id => run(() => applySupplement(id))"
         @sync="syncMaterials()" @alternate="syncMaterials(true)"
         @reopen="run(reopenTask)" />

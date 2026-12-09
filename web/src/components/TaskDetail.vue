@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { extractPlanSource } from '../planSource'
 import { activeGeneration, generationLabel } from '../generation'
+import type { MaterialRequestState } from '../generation'
 import MinutesField from './MinutesField.vue'
 import TaskMaterials from './TaskMaterials.vue'
 import type { Activity, Assessment, GenerationJob, MaterialBundle, MaterialOperation, Pack, Task, ResultForm, SupplementPreview, SyncState, Worksheet } from '../types'
@@ -10,6 +11,7 @@ const props = defineProps<{
   task: Task; name: string; busy: boolean; error: string; message: string; pack?: Pack
   assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; worksheet?: Worksheet
   agentAction?: 'open'; bundles: MaterialBundle[]; jobs: GenerationJob[]; supplement?: GenerationJob
+  materialRequests: MaterialRequestState
   syncState: SyncState; syncMessage: string; syncConflict: boolean
 }>()
 const confirmed = defineModel<boolean>('confirmed', { required: true })
@@ -93,7 +95,7 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       <p v-if="pack?.exercise || task.exercise" class="lines">{{ pack?.exercise || task.exercise }}</p>
     </div>
     <div v-if="task.standard" class="resource"><h3>完成标准</h3><p class="lines">{{ task.standard }}</p></div>
-    <TaskMaterials :task="task" :pack="pack" :worksheet="worksheet" :bundles="bundles" :jobs="jobs" :busy="busy"
+    <TaskMaterials :task="task" :pack="pack" :worksheet="worksheet" :bundles="bundles" :jobs="jobs" :requests="materialRequests" :busy="busy"
       :sync-state="syncState" :sync-message="syncMessage" :conflict="syncConflict"
       @prepare="emit('prepare')" @sync="emit('sync')" @alternate="emit('alternate')"
       @generate="(operation, regenerate) => emit('generate', operation, regenerate)" @command="(id, action) => emit('command', id, action)" />
