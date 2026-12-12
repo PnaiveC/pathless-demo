@@ -35,6 +35,7 @@ let session
 let inProgress = false
 let currentTask
 let pendingSave
+let pendingEvidence
 const operations = new Map()
 
 async function chooseWorkspace() {
@@ -57,7 +58,38 @@ function showWindow() {
   win.focus()
 }
 
+async function requestEvidence(input, request, response) {
+  const id = taskId(input.taskId)
+  const limit = Math.min(4000, Math.floor(input.limit))
+  if (!(limit > 0)) throw new Error('请先为摘录留出空间')
+  const token = randomBytes(16).toString('hex')
+  const cancel = () => pendingEvidence?.resolve('')
+  const decision = new Promise(resolve => {
+    pendingEvidence = { token, limit, title: String(input.title || id).slice(0, 300), resolve }
+  })
+  response.once('close', cancel)
+  win.webContents.once('render-process-gone', cancel)
+  win.webContents.once('did-start-loading', cancel)
+  try {
+    await refreshDesktop()
+    showWindow()
+    const text = await decision
+    if (!paired(request)) return reply(response, 403, '配对已过期，请重新选取成果')
+    return reply(response, 200, { text })
+  } finally {
+    response.off('close', cancel)
+    win.webContents.off('render-process-gone', cancel)
+    win.webContents.off('did-start-loading', cancel)
+    pendingEvidence = undefined
+    await refreshDesktop()
+  }
+}
+
 async function desktopTask() {
+  if (pendingEvidence) {
+    const { token, limit, title } = pendingEvidence
+    return { title, evidence: { token, limit } }
+  }
   if (!currentTask) return {}
   const local = await taskMaterials('/task', currentTask)
   return { ...currentTask, ...local, folder: state.tasks[currentTask.taskId]?.folder,
@@ -354,6 +386,10 @@ function registerDesktop() {
   const updateTheme = () => win.webContents.send('desktop:theme', nativeTheme.shouldUseDarkColors)
   nativeTheme.on('updated', updateTheme)
   win.once('closed', () => nativeTheme.off('updated', updateTheme))
+  ipcMain.on('task:evidence', (event, token, text) => {
+    if (!trusted(event) || !pendingEvidence || token !== pendingEvidence.token) return
+    if (typeof text === 'string' && text.length <= pendingEvidence.limit) pendingEvidence.resolve(text.trim())
+  })
   ipcMain.on('task:decision', (event, accepted) => {
     if (trusted(event) && typeof accepted === 'boolean') pendingSave?.resolve(accepted)
   })
@@ -447,6 +483,11 @@ const server = createServer(async (request, response) => {
     if (!paired(request)) {
       return reply(response, 401, '配对已失效，请重试')
     }
+    if (request.url === '/task/evidence') {
+      const input = await readJson(request)
+      if (!response.destroyed) await requestEvidence(input, request, response)
+      return
+    }
     if (['/task', '/task/desktop', '/task/save', '/task/start', '/task/open', '/task/relink', '/task/worksheet', '/task/export', '/task/sync'].includes(request.url)) {
       updateDesktop = ['/task/save', '/task/start', '/task/worksheet', '/task/sync'].includes(request.url)
       const result = await taskMaterials(request.url, await readJson(request))
@@ -516,7 +557,7 @@ else app.whenReady().then(async () => {
   registerDesktop()
   await win.loadURL('pathless://desktop/desktop.html')
   win.on('close', event => {
-    if (!quitting) { event.preventDefault(); pendingSave?.resolve(false); win.hide() }
+    if (!quitting) { event.preventDefault(); pendingSave?.resolve(false); pendingEvidence?.resolve(''); win.hide() }
   })
   Menu.setApplicationMenu(null)
   tray = new Tray(trayIcon())

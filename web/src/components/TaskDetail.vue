@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { extractPlanSource } from '../planSource'
 import { activeGeneration, generationLabel } from '../generation'
+import type { MaterialRequestState } from '../generation'
 import MinutesField from './MinutesField.vue'
 import TaskMaterials from './TaskMaterials.vue'
 import type { Activity, Assessment, GenerationJob, MaterialBundle, MaterialOperation, Pack, Task, ResultForm, SupplementPreview, SyncState, Worksheet } from '../types'
@@ -10,12 +11,13 @@ const props = defineProps<{
   task: Task; name: string; busy: boolean; error: string; message: string; pack?: Pack
   assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; worksheet?: Worksheet
   agentAction?: 'open'; bundles: MaterialBundle[]; jobs: GenerationJob[]; supplement?: GenerationJob
+  materialRequests: MaterialRequestState
   syncState: SyncState; syncMessage: string; syncConflict: boolean
 }>()
 const confirmed = defineModel<boolean>('confirmed', { required: true })
 const emit = defineEmits<{
   close: []; assess: []; invalidate: []; save: []; prepare: []; start: []
-  launch: []; local: []; reopen: []; sync: []; alternate: []
+  evidence: []; launch: []; local: []; reopen: []; sync: []; alternate: []
   generate: [operation: MaterialOperation, regenerate: boolean]; command: [id: string, action: 'cancel' | 'retry']
   supplement: [request: string]; applySupplement: [id: string]
 }>()
@@ -43,6 +45,8 @@ function showResult() {
   const panel = resultPanel.value
   if (!panel) return
   panel.open = true
+  const evidence = panel.querySelector('details')
+  if (evidence) evidence.open = true
   panel.querySelector('summary')?.focus({ preventScroll: true })
   panel.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
 }
@@ -84,7 +88,7 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
 <template>
   <section class="sheet task-sheet" role="dialog" aria-modal="true" aria-labelledby="task-title">
     <div class="sheet-head"><div><p class="eyebrow">{{ name }}</p><h2 id="task-title">{{ task.title }}</h2></div><div class="row">
-      <button v-if="!task.done" class="secondary" :disabled="busy" @click="showResult">记录结果</button>
+      <button v-if="!task.done" class="secondary" :disabled="busy" @click="showResult">提交成果或记录结果</button>
       <button class="close" aria-label="关闭" :disabled="busy" @click="emit('close')">×</button>
     </div></div>
     <p v-if="error && !agentAction" class="notice error" role="alert">{{ error }}</p><p v-if="message && !agentAction" class="notice" role="status">{{ message }}</p>
@@ -93,12 +97,13 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       <p v-if="pack?.exercise || task.exercise" class="lines">{{ pack?.exercise || task.exercise }}</p>
     </div>
     <div v-if="task.standard" class="resource"><h3>完成标准</h3><p class="lines">{{ task.standard }}</p></div>
-    <TaskMaterials :task="task" :pack="pack" :worksheet="worksheet" :bundles="bundles" :jobs="jobs" :busy="busy"
+    <TaskMaterials :task="task" :pack="pack" :worksheet="worksheet" :bundles="bundles" :jobs="jobs" :requests="materialRequests" :busy="busy"
       :sync-state="syncState" :sync-message="syncMessage" :conflict="syncConflict"
       @prepare="emit('prepare')" @sync="emit('sync')" @alternate="emit('alternate')"
       @generate="(operation, regenerate) => emit('generate', operation, regenerate)" @command="(id, action) => emit('command', id, action)" />
     <section class="resource desktop-handoff">
-      <button v-if="task.kind === 'coding' || pack?.template" class="secondary" :disabled="busy" @click="emit('launch')">打开练习项目 <span aria-hidden="true">↗</span></button>
+      <button v-if="bundles.some(bundle => bundle.kind === 'scaffold') && syncState !== 'synced'" class="primary" :disabled="busy || syncState === 'syncing'" @click="emit('sync')">同步练习项目到 Agent</button>
+      <button v-else-if="task.kind === 'coding' || pack?.template || bundles.some(bundle => bundle.kind === 'scaffold')" class="primary" :disabled="busy" @click="emit('launch')">在 Agent 打开练习项目 <span aria-hidden="true">↗</span></button>
       <details><summary>本地材料管理</summary>
         <p class="muted">可预览、添加文件、重新关联目录或导出已完成的任务。</p>
         <button class="secondary" :disabled="busy" @click="emit('local')">管理本地材料</button>
@@ -113,11 +118,12 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
           <MinutesField v-if="form.outcome !== 'notDone'" v-model="form.minutes" label="实际分钟" />
         </div>
         <details class="resource">
-          <summary>补充成果、阻碍或难度（可选）</summary>
+          <summary>提交成果与评估</summary>
           <div class="stack">
             <label>感觉怎么样<select v-model="form.feeling" aria-label="感觉怎么样" @change="emit('invalidate')"><option value="">可选</option><option v-for="(label, value) in feelings" :key="value" :value="value">{{ label }}</option></select></label>
             <label>执行证据<textarea v-model="form.notes" rows="3" :maxlength="notesLimit" placeholder="如果不好判断做的怎么样或者希望有更准确评估、安排，您可补充相关记录，让我为您评估" @input="emit('invalidate')"></textarea></label>
-            <label>选取本地成果（TXT、Markdown 或 PDF）<input type="file" accept=".txt,.md,.pdf" :disabled="busy || readingEvidence" @change="readEvidence"></label>
+            <button type="button" class="secondary" :disabled="busy" @click="emit('evidence')">从桌面 Agent 选取成果</button>
+            <label>网页直接选取（TXT、Markdown 或 PDF）<input type="file" accept=".txt,.md,.pdf" :disabled="busy || readingEvidence" @change="readEvidence"></label>
             <p v-if="evidenceError" class="notice error" role="alert">{{ evidenceError }}</p>
             <section v-if="evidenceFile" class="resource stack">
               <label>成果摘录 · {{ evidenceFile.name }}<textarea v-model="evidenceFile.text" :maxlength="evidenceRoom" rows="4" :disabled="busy"></textarea></label>

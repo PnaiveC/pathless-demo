@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { activeGeneration, generationLabel } from '../generation'
+import type { MaterialRequestState } from '../generation'
 import type { GenerationJob, MaterialBundle, MaterialOperation, Pack, SyncState, Task, Worksheet } from '../types'
 
 const props = defineProps<{
   task: Task; pack?: Pack; worksheet?: Worksheet; bundles: MaterialBundle[]; jobs: GenerationJob[]
+  requests: MaterialRequestState
   syncState: SyncState; busy: boolean; syncMessage: string; conflict: boolean
 }>()
 const emit = defineEmits<{
@@ -143,7 +145,9 @@ const prepared = (operation: MaterialOperation) => operation === 'worksheet' ? B
       <button v-if="!pack" type="button" class="secondary" :disabled="busy" @click="emit('prepare')">准备材料</button>
       <template v-for="item in operations" :key="item.operation">
         <div v-if="item.operation !== 'scaffold' || task.kind === 'coding'" class="material-action">
-          <template v-if="jobFor(item.operation) && activeGeneration(jobFor(item.operation))">
+          <button v-if="requests[item.operation]?.pending" type="button" class="secondary" disabled
+            :aria-label="item.label + '提交中'">提交中…</button>
+          <template v-else-if="jobFor(item.operation) && activeGeneration(jobFor(item.operation))">
             <span role="status">{{ item.label }} · {{ generationLabel(jobFor(item.operation)!) }}</span>
             <button type="button" class="text-button" :disabled="busy" @click="emit('command', jobFor(item.operation)!.id, 'cancel')">取消</button>
           </template>
@@ -153,6 +157,7 @@ const prepared = (operation: MaterialOperation) => operation === 'worksheet' ? B
           </template>
           <button v-else type="button" :class="prepared(item.operation) ? 'text-button' : 'secondary'" :disabled="busy"
             @click="emit('generate', item.operation, prepared(item.operation))">{{ prepared(item.operation) ? '重新生成' : '生成' }}{{ item.label }}</button>
+          <span v-if="requests[item.operation]?.error" role="alert">{{ item.label }} · {{ requests[item.operation]?.error }}</span>
         </div>
       </template>
     </div>

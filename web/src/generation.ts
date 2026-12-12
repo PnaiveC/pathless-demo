@@ -1,4 +1,12 @@
-import type { GenerationJob } from './types'
+import type { GenerationJob, GenerationOperation, MaterialOperation } from './types'
+
+export const materialOperations = ['worksheet', 'notes', 'scaffold'] as const
+
+export function isMaterialOperation(operation: GenerationOperation): operation is MaterialOperation {
+  return materialOperations.some(material => material === operation)
+}
+
+export type MaterialRequestState = Partial<Record<MaterialOperation, { pending: boolean; error: string }>>
 
 export function activeGeneration(job?: GenerationJob) {
   return job?.status === 'queued' || job?.status === 'running'

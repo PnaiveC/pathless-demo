@@ -18,6 +18,13 @@ interface Records {
         """)
     List<String> taskResources(String id);
 
+    @Select("""
+        SELECT jsonb_build_object('id', id, 'kind', kind,
+            'reference', body->>'reference', 'template', body->>'template' IS NOT NULL)::text
+        FROM workbench_record WHERE kind IN ('pack','worksheet','generated-resource')
+        """)
+    List<String> materialIndex();
+
     @Select("SELECT body::text FROM workbench_record WHERE kind = 'system' AND id = 'write-lock' FOR UPDATE")
     String lock();
 

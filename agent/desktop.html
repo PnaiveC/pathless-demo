@@ -31,6 +31,9 @@
     .pdf-scroll{max-height:60dvh;overflow:auto;overscroll-behavior:contain}
     #pdf-canvas{display:block;max-width:100%;height:auto;margin:12px auto 0;background:white}
     @media(max-width:520px){.reader-grid{grid-template-columns:1fr}.file-rail{border-right:0;border-bottom:1px solid var(--line)}.file-rail ul{display:flex;flex-wrap:wrap;gap:4px}}
+    :root:not([data-theme=dark]){--ink:#172641;--paper:#f5f7fc;--plane:#fff;--rail:#ecf2ff;--line:#dce4f1;--quiet:#526582;--accent:#284fc8}
+    header{background:#101e47;color:white}
+    #excerpt{width:100%;padding:12px;font:inherit;background:var(--plane);color:var(--ink);border:1px solid var(--line);border-radius:8px}
   </style>
   <script defer src="desktop.js"></script>
 </head>
@@ -41,6 +44,14 @@
     <p id="context" class="caption"></p>
     <p id="feedback" role="status"></p>
     <p id="error" role="alert"></p>
+    <section id="evidence" class="card" hidden>
+      <h2>选择学习成果</h2>
+      <p>选择文本、代码或带文字层的 PDF。检查并编辑摘录，确认后仅将下方文字交给网页。</p>
+      <p><input id="source" type="file" aria-label="选择成果文件"></p>
+      <p id="extract-status" role="status"></p>
+      <label>回传摘录<textarea id="excerpt" rows="10"></textarea></label>
+      <div class="row"><button id="discard">取消</button><button id="transfer" class="primary" disabled>确认回传摘录</button></div>
+    </section>
     <section id="preview" class="card" aria-labelledby="preview-title" hidden>
       <h2 id="preview-title" tabindex="-1">确认保存材料</h2>
       <ul id="incoming"></ul>

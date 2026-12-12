@@ -55,6 +55,7 @@ class Planner {
                 completionDate(task).startsWith(month + "-"))
                 .sorted(Comparator.comparing(this::completionDate).reversed()).map(this::withPackStatus).toList();
         }
+        if (id == null && kind.equals("learning")) return learningIndex();
         if (id == null && kind.equals("tasks")) {
             var day = requestedDate == null ? today() : date(requestedDate);
             return visibleTasks().filter(task -> task.get("date") == null || string(task, "date").equals(day.toString()) ||
@@ -85,6 +86,34 @@ class Planner {
         if ("worksheet".equals(action) && kind.equals("tasks")) return get("worksheet", packId(get("tasks", id)));
         if ("materials".equals(action) && kind.equals("tasks")) return materialResources(id);
         throw error(HttpStatus.NOT_FOUND, "入口不存在");
+    }
+
+    private List<Map<String, Object>> learningIndex() {
+        var history = all("activities").stream()
+            .filter(entry -> !string(entry, "notes").isBlank() || entry.containsKey("assessment"))
+            .sorted(Comparator.comparing((Map<String, Object> entry) -> string(entry, "date"))
+                .thenComparingInt(entry -> count(entry, "sequence")).reversed())
+            .collect(Collectors.groupingBy(entry -> string(entry, "taskId")));
+        var materials = records.materialIndex().stream().map(this::decode).collect(Collectors.toMap(
+            row -> string(row, "kind") + "/" + string(row, "id"), row -> row));
+        var goals = all("goals").stream().collect(Collectors.toMap(goal -> string(goal, "id"), goal -> goal));
+        return visibleTasks().map(task -> {
+            var types = new LinkedHashSet<String>();
+            String id = packId(task);
+            var pack = materials.get("pack/" + id);
+            var goal = goals.get(string(task, "goalId"));
+            var links = mergedLinks(task.get("links"), goal == null ? null : goal.get("links"));
+            task.put("links", links);
+            if (!links.isEmpty() || (pack != null && !string(pack, "reference").isBlank())) types.add("参考资料");
+            if (pack != null && Boolean.TRUE.equals(pack.get("template"))) types.add("练习说明");
+            if (materials.containsKey("worksheet/" + id)) types.add("练习单");
+            String prefix = "generated-resource/" + id + ":";
+            if (materials.containsKey(prefix + "scaffold")) types.add("练习项目");
+            if (materials.containsKey(prefix + "notes") || materials.containsKey(prefix + "supplement")) types.add("学习讲解");
+            task.put("materials", types);
+            task.put("evidence", history.getOrDefault(string(task, "id"), List.of()));
+            return task;
+        }).toList();
     }
 
     private Stream<Map<String, Object>> visibleTasks() {

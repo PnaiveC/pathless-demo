@@ -7,7 +7,8 @@ import PlanEditor from './components/PlanEditor.vue'
 import TaskDetail from './components/TaskDetail.vue'
 import { agentState, clearPairing, localRequest, pairAgent, type AgentState, type LocalMaterial } from './agentClient'
 import { splitLinks, todayInShanghai } from './dates'
-import { activeGeneration, generationLabel } from './generation'
+import { activeGeneration, generationLabel, isMaterialOperation } from './generation'
+import type { MaterialRequestState } from './generation'
 import type { Activity, Adjustment, Assessment, GenerationJob, GenerationOperation, Goal, MaterialBundle, MaterialOperation, Pack, ResultForm, Review, Selection, SyncState, Task, Worksheet } from './types'
 const today = todayInShanghai()
 const goals = ref<Goal[]>([])
@@ -16,7 +17,28 @@ const tasks = ref<Task[]>([])
 const activeGoal = ref('')
 const selected = computed(() => goals.value.find(goal => goal.id === activeGoal.value))
 const day = ref(today)
-const page = ref<'today' | 'plan' | 'archive' | 'profile'>('today')
+const pages = { home: '学习工作台', today: '学习安排', plan: '学习目标', library: '学习资料', archive: '完成归档', profile: '个人中心', membership: '会员方案' }
+const page = ref<keyof typeof pages>('home')
+const sections = ['路线', '资料', '实践', '成果'] as const
+const section = ref<typeof sections[number]>('路线')
+type LearningStep = Task & { materials: string[]; evidence: Activity[] }
+const learning = ref<LearningStep[]>([])
+const goalIdea = ref('')
+const libraryGoal = ref('')
+const materialType = ref('')
+const scopedSteps = computed(() => learning.value.filter(step => {
+  if (page.value === 'plan') return step.goalId === activeGoal.value
+  if (page.value !== 'library' || !libraryGoal.value) return true
+  return libraryGoal.value === 'independent' ? !step.goalId : step.goalId === libraryGoal.value
+}))
+const resources = computed(() => scopedSteps.value.filter(step => step.materials.length &&
+  (!materialType.value || step.materials.includes(materialType.value))))
+const outcomes = computed(() => scopedSteps.value.flatMap(step => step.evidence.map(entry => ({ step, entry })))
+  .sort((a, b) => b.entry.date.localeCompare(a.entry.date)))
+const recommended = computed(() => learning.value.filter(step => step.goalId && !step.done && step.outcome !== 'blocked')
+  .sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'))[0])
+const focusGoal = computed(() => activeGoals.value.find(goal => goal.id === recommended.value?.goalId) ?? activeGoals.value[0])
+watch([page, activeGoal], () => { materialType.value = '' })
 const planTasks = ref<Task[]>([])
 const archivedTasks = ref<Task[]>([])
 const archiveMonth = ref(today.slice(0, 7))
@@ -65,6 +87,7 @@ const visibleTasks = computed(() => {
       (archivePlan.value === 'independent' ? !task.goalId : task.goalId === archivePlan.value))
   }
   const list = page.value === 'plan' ? planTasks.value : tasks.value
+  if (page.value === 'plan' && section.value === '实践') return list.filter(step => step.kind === 'coding' || step.exercise || step.needsTemplate || learning.value.find(item => item.id === step.id)?.materials.some(type => type.startsWith('练习')))
   return list.filter(task => page.value === 'plan' || filter.value === 'all' ||
     (filter.value === 'open' && !task.done) || (filter.value === 'done' && task.date === day.value && task.done) ||
     (filter.value === 'blocked' && task.date === day.value && !task.done && task.outcome === 'blocked'))
@@ -195,8 +218,10 @@ function applyReview() {
 
 async function applyProposal(previewId: string, selections: Selection[]) {
   const goal = await api<Goal>('/plans/confirm', { previewId, selections })
+  goalIdea.value = ''
   activeGoal.value = goal.id
-  page.value = 'today'
+  section.value = '路线'
+  page.value = 'plan'
   day.value = today
   filter.value = 'open'
   await refresh()
@@ -217,16 +242,22 @@ async function logout() {
   clearPairing()
   active.value = undefined
   editor.value = undefined
+  learning.value = []
+  goalIdea.value = ''
   goals.value = []
   tasks.value = []
   planTasks.value = []
   activeGoal.value = ''
   page.value = 'today'
   resumedDraft.value = undefined
+  generationSession++
   generationJobs.value = []
+  materialRequests.value.clear()
+  awaitingMaterialRefresh.clear()
   login.value = true
 }
 async function openPlan(id: string) {
+  section.value = '路线'
   activeGoal.value = id
   changeGoal()
   page.value = 'plan'
@@ -261,6 +292,10 @@ const pack = ref<Pack>()
 const worksheet = ref<Worksheet>()
 const bundles = ref<MaterialBundle[]>([])
 const generationJobs = ref<GenerationJob[]>([])
+let generationSession = 0
+const materialRequests = ref(new Map<string, MaterialRequestState>())
+const activeMaterialRequests = computed(() => materialRequests.value.get(active.value?.id ?? '') ?? {})
+const awaitingMaterialRefresh = new Set<string>()
 const supplement = ref<GenerationJob>()
 const activeResources = computed(() => generationJobs.value.filter(job => job.subjectId === active.value?.id && job.status !== 'stale'))
 const draftJobs = computed(() => {
@@ -322,20 +357,34 @@ async function api<T = void>(path: string, body?: object, method = 'POST', key: 
   return (text ? JSON.parse(text) : undefined) as T
 }
 
+function compareGenerationTimes(left: GenerationJob, right: GenerationJob) {
+  return left.updatedAt.slice(0, -1).localeCompare(right.updatedAt.slice(0, -1))
+}
+
 function rememberGeneration(job: GenerationJob) {
+  const previous = generationJobs.value.find(item => item.id === job.id)
+  if (previous && compareGenerationTimes(previous, job) > 0) return
+  if (isMaterialOperation(job.operation) && job.status === 'succeeded' && previous?.status !== 'succeeded') {
+    awaitingMaterialRefresh.add(job.subjectId)
+  }
   generationJobs.value = [job, ...generationJobs.value.filter(item => item.id !== job.id)]
-    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+    .sort((left, right) => compareGenerationTimes(right, left))
 }
 
 async function enqueueGeneration(operation: GenerationOperation, subjectId: string, input: object) {
+  const session = generationSession
   const job = await api<GenerationJob>('/generations', { operation, subjectId, input })
-  rememberGeneration(job)
-  if (operation === 'supplement') supplement.value = job
+  if (session === generationSession) {
+    rememberGeneration(job)
+    if (operation === 'supplement') supplement.value = job
+  }
   return job
 }
 
 async function generationCommand(id: string, action: 'cancel' | 'retry') {
+  const session = generationSession
   const job = await api<GenerationJob>(`/generations/${id}/${action}`, {})
+  if (session !== generationSession) return
   rememberGeneration(job)
   if (resumedDraft.value?.id === id) resumedDraft.value = job
   if (supplement.value?.id === id) supplement.value = job
@@ -350,12 +399,23 @@ let polling = false
 async function pollGenerations() {
   if (polling || login.value || !sessionReady.value) return
   polling = true
+  const session = generationSession
+  const before = new Map(generationJobs.value.map(job => [job.id, job]))
   try {
     const jobs = await api<GenerationJob[]>('/generations')
-    if (login.value) return
-    const completedMaterials = jobs.filter(job => job.status === 'succeeded' && ['notes', 'scaffold', 'worksheet'].includes(job.operation) &&
-      !generationJobs.value.some(previous => previous.id === job.id && previous.status === 'succeeded'))
-    generationJobs.value = jobs.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+    if (login.value || session !== generationSession) return
+    const current = new Map(generationJobs.value.map(job => [job.id, job]))
+    const merged = new Map(jobs.map(job => [job.id, job]))
+    for (const [id, local] of current) {
+      const remote = merged.get(id)
+      if (remote ? compareGenerationTimes(local, remote) > 0 : before.get(id) !== local) merged.set(id, local)
+    }
+    for (const job of merged.values()) {
+      if (isMaterialOperation(job.operation) && job.status === 'succeeded' && current.get(job.id)?.status !== 'succeeded') {
+        awaitingMaterialRefresh.add(job.subjectId)
+      }
+    }
+    generationJobs.value = [...merged.values()].sort((left, right) => compareGenerationTimes(right, left))
     const draft = resumedDraft.value
     if (editor.value && draft && jobs.some(job => job.id === draft.id && job.updatedAt !== draft.updatedAt)) {
       const updated = await api<GenerationJob>('/generations/' + draft.id)
@@ -366,10 +426,17 @@ async function pollGenerations() {
     if (activeId && (latestSupplement?.id !== supplement.value?.id || latestSupplement?.updatedAt !== supplement.value?.updatedAt)) {
       await loadSupplement(activeId)
     }
-    for (const id of new Set(completedMaterials.map(job => job.subjectId))) {
-      if (active.value?.id === id) await loadTaskMaterials(id)
-      await updateMaterialCount(id)
-    }
+    await Promise.allSettled([...awaitingMaterialRefresh].map(async id => {
+      awaitingMaterialRefresh.delete(id)
+      try {
+        if (active.value?.id === id) await loadTaskMaterials(id)
+        await updateMaterialCount(id)
+        const index = await api<LearningStep[]>('/learning')
+        if (session === generationSession) learning.value = index
+      } catch {
+        if (session === generationSession) awaitingMaterialRefresh.add(id)
+      }
+    }))
   } catch { /* The next poll recovers from a temporary network interruption. */ }
   finally { polling = false }
 }
@@ -403,7 +470,7 @@ async function run(work: () => Promise<void>) {
 
 async function initializeSession() {
   await run(async () => {
-    try { await refresh(); rememberVisit() }
+    try { await refresh() }
     catch (failure) {
       if ((failure as { status?: number }).status !== 401) throw failure
     }
@@ -413,9 +480,8 @@ async function initializeSession() {
 
 async function signIn() {
   await api('/session', { password: password.value })
-  rememberVisit()
   password.value = ''
-  page.value = 'today'
+  page.value = 'home'
   day.value = today
   filter.value = 'open'
   closeOverlays()
@@ -424,15 +490,13 @@ async function signIn() {
   await refresh()
 }
 
-function rememberVisit() {
-  try { localStorage.setItem('pathless-visited', 'yes') } catch { /* Storage can be disabled. */ }
-}
-
 async function refresh() {
-  const [loadedGoals, loadedTasks, undo] = await Promise.all([
-    api<Goal[]>('/goals'), api<Task[]>('/tasks?date=' + encodeURIComponent(day.value)), api<{ available: boolean }>('/workspace/undo'),
+  const [loadedGoals, loadedTasks, undo, steps] = await Promise.all([
+    api<Goal[]>('/goals'), api<Task[]>('/tasks?date=' + encodeURIComponent(day.value)), api<{ available: boolean }>('/workspace/undo'), api<LearningStep[]>('/learning'),
   ])
   canUndo.value = undo.available
+  learning.value = steps
+  if (libraryGoal.value !== 'independent' && !loadedGoals.some(goal => goal.id === libraryGoal.value && !goal.archived)) libraryGoal.value = ''
   goals.value = loadedGoals
   tasks.value = loadedTasks
   if (archivePlan.value && archivePlan.value !== 'independent' && !activeGoals.value.some(goal => goal.id === archivePlan.value)) {
@@ -491,13 +555,35 @@ async function selectTask(task: Task) {
   void readAgentBatches(task.id)
 }
 
-async function loadTaskMaterials(id: string) {
+async function readMaterials(id: string) {
   const taskPath = '/tasks/' + id
   const [materials, exercises, resources] = await Promise.all([
     optionalMaterial<Pack>(taskPath + '/pack'),
     optionalMaterial<Worksheet>(taskPath + '/worksheet'),
     api<MaterialBundle[]>(taskPath + '/materials'),
   ])
+  return { materials, exercises, resources }
+}
+
+const readingId = ref('')
+const readingStep = computed(() => resources.value.find(step => step.id === readingId.value) ?? resources.value[0])
+const reading = ref<Awaited<ReturnType<typeof readMaterials>>>()
+const readingError = ref('')
+watch(() => page.value === 'library' || (page.value === 'plan' && section.value === '资料') ? readingStep.value : undefined,
+  async (step, _, cleanup) => {
+    let current = true
+    cleanup(() => { current = false })
+    reading.value = undefined
+    readingError.value = ''
+    if (!step) return
+    try {
+      const data = await readMaterials(step.id)
+      if (current) reading.value = data
+    } catch { if (current) readingError.value = '无法读取资料，请重新打开学习步骤。' }
+  })
+
+async function loadTaskMaterials(id: string) {
+  const { materials, exercises, resources } = await readMaterials(id)
   if (active.value?.id === id) {
     pack.value = materials
     worksheet.value = exercises
@@ -567,9 +653,35 @@ async function finishDay(change: boolean) {
   if (future[0]?.date) await prepare({ goalId, date: future[0].date })
 }
 
+async function runMaterialRequest(taskId: string, operation: MaterialOperation, work: () => Promise<unknown>) {
+  const requests = materialRequests.value
+  if (!requests.has(taskId)) requests.set(taskId, {})
+  const state = requests.get(taskId)!
+  if (state[operation]?.pending) return
+  state[operation] = { pending: true, error: '' }
+  try {
+    await work()
+    delete state[operation]
+    if (!Object.keys(state).length && requests.get(taskId) === state) requests.delete(taskId)
+  } catch (failure) {
+    state[operation] = { pending: false, error: failure instanceof Error ? failure.message : String(failure) }
+  }
+}
+
 async function generateMaterial(operation: MaterialOperation, regenerate: boolean) {
-  if (!active.value) return
-  await enqueueGeneration(operation, active.value.id, regenerate ? { regeneration: crypto.randomUUID() } : {})
+  const taskId = active.value?.id
+  if (!taskId) return
+  await runMaterialRequest(taskId, operation, () =>
+    enqueueGeneration(operation, taskId, regenerate ? { regeneration: crypto.randomUUID() } : {}))
+}
+
+async function commandForTask(id: string, action: 'cancel' | 'retry') {
+  const job = generationJobs.value.find(item => item.id === id)
+  if (job && isMaterialOperation(job.operation)) {
+    await runMaterialRequest(job.subjectId, job.operation, () => generationCommand(id, action))
+  } else {
+    await run(() => generationCommand(id, action))
+  }
 }
 
 async function supplementTask(request: string) {
@@ -667,6 +779,24 @@ async function launchPractice() {
     if ((failure as { status?: number }).status === 404) throw new Error('打开练习目录需要 Pathless Agent 0.2.2 或更高版本。')
     throw failure
   }
+}
+
+async function importEvidence() {
+  const task = active.value
+  if (!task) return
+  const original = result.value.notes
+  const prefix = original.trimEnd() ? original.trimEnd() + '\n\n' : ''
+  const limit = 4000 - prefix.length
+  if (limit <= 0) throw new Error('请先为摘录留出空间')
+  agentAction.value = undefined
+  const { text } = await sendToDesktop<{ text: string }>('/task/evidence',
+    { taskId: task.id, title: task.title, limit }, '请在桌面 Agent 选择文件并确认摘录。')
+  if (!text || active.value?.id !== task.id) return
+  if (result.value.notes !== original) throw new Error('证据已修改，请重新选取摘录')
+  result.value.notes = prefix + text
+  assessment.value = undefined
+  selfConfirmed.value = false
+  message.value = '摘录已加入执行证据。核对后可请求 AI 评估。'
 }
 
 async function openDesktopTask() {
@@ -846,15 +976,16 @@ onUnmounted(() => {
   <div v-else class="shell" @click="closeMenus" @keydown.esc="escapeShell">
     <aside class="sidebar" :inert="overlayOpen">
       <div class="brand"><span class="brandmark">◈</span> Pathless</div>
-      <nav aria-label="待办导航">
-        <button class="nav-item today-nav" :class="{ selected: page === 'today' }" @click="page = 'today'; filter = 'open'"><span class="nav-icon" aria-hidden="true">◫</span>今日</button>
-        <button class="nav-item" :class="{ selected: page === 'archive' }" :disabled="busy" @click="run(openArchive)">完成归档</button>
+      <nav aria-label="学习导航">
+        <button class="nav-item" :class="{ selected: page === 'home' }" @click="page = 'home'">工作台</button>
+        <button class="nav-item" :class="{ selected: page === 'library' }" @click="page = 'library'">学习资料</button>
+        <button class="nav-item today-nav" :class="{ selected: page === 'today' }" @click="page = 'today'; filter = 'open'"><span class="nav-icon" aria-hidden="true">◫</span>学习安排</button>
         <div class="nav-heading nav-heading-row">
-          <span>我的计划</span>
+          <span>学习目标</span>
           <div class="add-wrap" @click.stop>
             <button class="add-plan-button" aria-label="添加" :aria-expanded="menuOpen" @click="goalActions = ''; menuOpen = !menuOpen">＋</button>
             <div v-if="menuOpen" class="add-menu">
-              <button @click="startEditor('new')">新建计划</button>
+              <button @click="startEditor('new')">添加学习目标</button>
               <button :disabled="!activeGoals.length" @click="startEditor('supplement')">调整已有计划</button>
               <button @click="menuOpen = false; quickOpen = true">添加想做的事</button>
             </div>
@@ -875,20 +1006,20 @@ onUnmounted(() => {
         <p v-if="!draftJobs.length && !activeGoals.length" class="muted nav-empty">暂无计划</p>
       </nav>
       <div class="person">
-        <button class="nav-item profile-trigger" :class="{ selected: page === 'profile' }" :disabled="busy" @click="page = 'profile'"><span aria-hidden="true">◉</span>个人中心 <span class="profile-chevron" aria-hidden="true">›</span></button>
+        <button class="nav-item profile-trigger" :class="{ selected: page === 'profile' || page === 'membership' }" :disabled="busy" @click="page = 'profile'"><span aria-hidden="true">◉</span>个人中心 <span class="profile-chevron" aria-hidden="true">›</span></button>
       </div>
     </aside>
 
     <main class="workspace" :inert="overlayOpen">
       <div class="workspace-toolbar">
-        <span>{{ page === 'today' ? '今日' : page === 'plan' ? '我的计划' : page === 'archive' ? '完成归档' : '个人中心' }}</span>
+        <span>{{ pages[page] }}</span>
         <button class="agent-link" type="button" :disabled="busy" @click="showConnection">
           <span class="connection-dot" :data-state="connection" aria-hidden="true"></span><span role="status">{{ connectionLabels[connection] }}</span>
         </button>
       </div>
       <header class="workspace-head">
         <div>
-          <h1>{{ page === 'today' ? '今日' : page === 'archive' ? '完成归档' : page === 'profile' ? '个人中心' : selected?.title }}</h1>
+          <h1>{{ page === 'plan' ? selected?.title : pages[page] }}</h1>
           <p v-if="page === 'today'" class="muted today-detail">{{ displayDate }} · {{ onDate.length - completed }} 项待办，已完成 {{ completed }} 项</p>
           <p v-else-if="page === 'profile'" class="muted today-detail">管理计划与完成记录</p>
         </div>
@@ -901,8 +1032,80 @@ onUnmounted(() => {
       </header>
       <p v-if="error && !overlayOpen" class="notice error" role="alert">{{ error }}</p>
       <p v-if="message && !editor && !active" class="notice" role="status">{{ message }}</p>
+      <template v-if="page === 'home'">
+        <section class="learning-hero">
+          <p>{{ focusGoal ? '当前学习目标' : '设定学习目标' }}</p>
+          <h2>{{ focusGoal?.title || '你想学会什么？' }}</h2>
+          <p>{{ focusGoal?.outcome || 'AI 会根据你的基础和时间提供路线供你选择。' }}</p>
+          <input v-if="!focusGoal && !draftJobs.length" v-model.trim="goalIdea" aria-label="学习目标" maxlength="4000" placeholder="例如，四周内用 Vue 3 做出可搜索的组件清单" @keydown.enter.prevent="startEditor('new')">
+          <p v-if="recommended">下一步 · {{ recommended.title }} · {{ recommended.minutes }} 分钟</p>
+          <div class="row">
+            <button v-if="recommended" class="primary" :disabled="busy" @click="run(() => selectTask(recommended!))">继续学习 →</button>
+            <button v-if="focusGoal" class="secondary" :disabled="busy" @click="run(() => openPlan(focusGoal!.id))">查看路线</button>
+            <button v-else-if="draftJobs.length" class="primary" :disabled="busy" @click="run(() => openGeneration(draftJobs[0]!))">继续规划</button>
+            <button v-else class="primary" @click="startEditor('new')">设置学习条件 →</button>
+          </div>
+        </section>
+        <section class="panel stack">
+          <div class="row"><h2>学习目标</h2><button v-if="activeGoals.length" class="text-button" @click="startEditor('new')">＋ 添加目标</button></div>
+          <button v-for="goal in activeGoals" :key="goal.id" class="learning-row" :disabled="busy" @click="run(() => openPlan(goal.id))">{{ goal.title }} · {{ goal.route || goal.outcome }}</button>
+          <button class="text-button" @click="page = 'today'">查看学习安排与独立事项 →</button>
+        </section>
+      </template>
+      <section v-if="page === 'membership'" class="stack membership">
+        <div class="learning-hero"><h2>为持续学习增加 AI 额度</h2><p>会员方案筹备中，价格、额度与续订规则待定。</p></div>
+        <div class="route-options"><article class="panel"><h2>当前工作台</h2><p>比较路线、准备资料、开展本地实践与评估成果。</p></article>
+        <article class="panel"><h2>会员方案 · 筹备中</h2><p>计划提供更多资料生成与成果评估额度。</p></article></div>
+        <button class="secondary" @click="page = 'profile'">返回个人中心</button>
+      </section>
+      <nav v-if="page === 'plan'" class="learning-tabs" aria-label="目标内容">
+        <button v-for="tab in sections" :key="tab" :aria-pressed="section === tab" @click="section = tab; stopSelection()">{{ tab }}</button>
+      </nav>
+      <section v-if="page === 'library' || (page === 'plan' && section === '资料')" class="panel stack">
+        <div class="row">
+          <label v-if="page === 'library'">学习目标<select v-model="libraryGoal"><option value="">全部目标</option><option value="independent">独立事项</option><option v-for="goal in activeGoals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
+          <label>资料类型<select v-model="materialType"><option value="">全部类型</option><option v-for="type in ['参考资料','学习讲解','练习说明','练习项目','练习单']" :key="type">{{ type }}</option></select></label>
+        </div>
+        <div v-if="readingStep" class="library-layout">
+          <div class="stack"><button v-for="step in resources" :key="step.id" class="learning-row" :aria-pressed="readingStep.id === step.id" @click="readingId = step.id"><strong>{{ step.title }}</strong><br>{{ planLabel(step.goalId) }} · {{ step.materials.join(' / ') }}</button></div>
+          <article class="stack">
+            <h2>{{ readingStep.title }}</h2>
+            <button class="secondary" :disabled="busy" @click="run(() => selectTask(readingStep!))">打开学习步骤 · 生成、下载或同步到 Agent</button>
+            <p v-if="readingError" role="alert">{{ readingError }}</p>
+            <p v-else-if="!reading" role="status">正在读取资料…</p>
+            <template v-else>
+              <template v-if="!materialType || materialType === '参考资料'">
+                <a v-for="url in new Set([...(readingStep.links || []), ...(reading.materials?.reference ? [reading.materials.reference] : [])])" :key="url" :href="url" target="_blank" rel="noopener noreferrer">{{ reading.materials?.webSources?.find(source => source.url === url)?.title || url }} ↗</a>
+              </template>
+              <pre v-if="reading.materials?.template && (!materialType || materialType === '练习说明')">{{ reading.materials.template }}</pre>
+              <template v-for="bundle in reading.resources" :key="bundle.id">
+                <section v-if="!materialType || materialType === (bundle.kind === 'scaffold' ? '练习项目' : '学习讲解')">
+                  <h3>{{ bundle.kind === 'scaffold' ? '练习项目' : '学习讲解' }} · AI 生成</h3><p>{{ bundle.summary }}</p>
+                  <details v-for="file in bundle.files" :key="file.path" :open="bundle.files.length === 1"><summary>{{ file.path }}</summary><pre>{{ file.content }}</pre></details>
+                </section>
+              </template>
+              <section v-if="reading.exercises && (!materialType || materialType === '练习单')"><h3>{{ reading.exercises.title }}</h3>
+                <ol><li v-for="(problem,index) in reading.exercises.problems" :key="index">{{ problem.question }}<details><summary>查看解析</summary>{{ problem.solution }}</details></li></ol>
+              </section>
+            </template>
+          </article>
+        </div>
+        <p v-if="!resources.length">暂无匹配资料。打开学习步骤即可生成讲解、练习单或项目。</p>
+      </section>
+      <section v-if="page === 'home' || (page === 'plan' && section === '成果')" class="panel stack">
+        <h2>{{ page === 'home' ? '最近成果' : '成果与反馈' }}</h2>
+        <p v-if="!outcomes.length">提交并保存学习证据后，可在这里回顾记录与评估。</p>
+        <button v-for="{step, entry} in (page === 'home' ? outcomes.slice(0,3) : outcomes)" :key="entry.id" class="learning-row" :disabled="busy" @click="run(() => selectTask(step))">
+          <strong>{{ step.title }}</strong> · {{ entry.date }}<br>{{ entry.assessment?.reason || entry.notes.slice(0,120) }}
+          <span v-if="entry.assessment?.next"><br>下一步 · {{ entry.assessment.next }}</span>
+        </button>
+      </section>
       <section v-if="page === 'profile'" class="profile-management" aria-labelledby="profile-management-title">
-        <h2 id="profile-management-title">计划管理</h2>
+        <h2 id="profile-management-title">账户与学习记录</h2>
+        <div class="panel profile-rows">
+          <div class="profile-row"><div><h3>桌面 Agent</h3><p class="muted">保存练习项目、打开目录、确认回传成果摘录。</p></div><button class="secondary" @click="showConnection">{{ connectionLabels[connection] }}</button></div>
+          <div class="profile-row"><h3>我的方案</h3><button class="secondary" @click="page = 'membership'">查看会员方案</button></div>
+        </div>
         <div class="panel profile-rows">
           <div class="profile-row"><div><h3>撤销最近移除</h3><p class="muted">恢复最近一次符合条件的移除操作</p></div><button class="secondary" :disabled="busy || !canUndo" @click="run(undoRemoval)">撤销</button></div>
           <div class="profile-row"><div><h3>完成归档</h3><p class="muted">查看已完成的任务</p></div><button class="secondary" :disabled="busy" @click="run(openArchive)">查看</button></div>
@@ -910,7 +1113,7 @@ onUnmounted(() => {
         </div>
         <div class="row profile-account"><button class="text-button" :disabled="busy" @click="preferencesOpen = true">设置</button><button class="text-button" :disabled="busy" @click="run(logout)">退出登录</button></div>
       </section>
-      <template v-else>
+      <template v-else-if="page === 'today' || page === 'archive' || (page === 'plan' && (section === '路线' || section === '实践'))">
       <section v-if="page === 'today'" class="summary" aria-label="当天任务统计">
         <div class="summary-left">
           <div class="metrics">
@@ -921,7 +1124,7 @@ onUnmounted(() => {
           <div class="progress"><progress :value="percentage" max="100" aria-label="完成进度"></progress><b>{{ percentage }}%</b></div>
         </div>
       </section>
-      <section v-else-if="page === 'plan' && selected" class="panel overview">
+      <section v-else-if="page === 'plan' && selected && section === '路线'" class="panel overview">
         <p class="muted">截止 {{ selected.deadline }} · 每日预算 {{ selected.minutes }} 分钟</p>
         <p><strong>{{ selected.outcome }}</strong></p>
         <p v-if="selected.route">{{ selected.route }}</p>
@@ -952,7 +1155,7 @@ onUnmounted(() => {
           <small v-if="nextTask.materialCount" class="muted">{{ nextTask.materialCount }} 份资料</small>
         </div>
         <div class="row">
-          <button class="primary" :disabled="busy" @click="run(() => selectTask(nextTask!))">开始任务 <span aria-hidden="true">→</span></button>
+          <button class="primary" :disabled="busy" @click="run(() => selectTask(nextTask!))">开始学习 <span aria-hidden="true">→</span></button>
         </div>
         <div class="task-menu" @pointerenter="$event.pointerType === 'mouse' && (hoveredTaskAction = nextTask.id)" @pointerleave="hoveredTaskAction = ''" @click.stop>
           <button type="button" class="task-menu-trigger" :disabled="busy" :aria-expanded="[taskActions, hoveredTaskAction].includes(nextTask.id)"
@@ -965,7 +1168,7 @@ onUnmounted(() => {
       </section>
 
       <div v-if="visibleTasks.length || !nextTask" class="list-head">
-        <div><h2>{{ page === 'plan' ? '计划任务' : page === 'archive' ? '已完成任务' : { open: '待完成任务', all: '所有任务', done: '已完成任务', blocked: '受阻任务' }[filter] }}</h2><p v-if="page === 'today' && pendingDescription && ['open', 'all'].includes(filter)" class="muted">另含 {{ pendingDescription }} 项逾期任务</p></div>
+        <div><h2>{{ page === 'plan' ? (section === '实践' ? '实践与练习' : '近期学习步骤') : page === 'archive' ? '已完成任务' : { open: '待完成任务', all: '所有任务', done: '已完成任务', blocked: '受阻任务' }[filter] }}</h2><p v-if="page === 'today' && pendingDescription && ['open', 'all'].includes(filter)" class="muted">另含 {{ pendingDescription }} 项逾期任务</p></div>
         <div v-if="visibleTasks.length" class="row">
           <template v-if="selecting">
             <button class="text-button" :disabled="busy" @click="checkedTasks = visibleTasks.map(task => task.id)">全选当前列表</button>
@@ -993,12 +1196,12 @@ onUnmounted(() => {
             </div>
           </div>
           <p v-if="task.firstStep || task.standard" class="criterion">{{ task.firstStep || task.standard }}</p>
-          <div class="task-bottom"><span><template v-if="task.materialCount">{{ task.materialCount }} 份资料</template><template v-if="page === 'archive' && task.completedOn">{{ task.materialCount ? ' · ' : '' }}完成于 {{ task.completedOn }}</template><template v-else-if="task.date && (page === 'plan' || task.date !== day)">{{ task.materialCount ? ' · ' : '' }}{{ task.date }}</template></span><button class="start" :disabled="busy" @click="run(() => selectTask(task))">{{ task.done ? '查看记录' : task.outcome === 'blocked' ? '查看受阻' : '开始任务' }} <span aria-hidden="true">→</span></button></div>
+          <div class="task-bottom"><span><template v-if="task.materialCount">{{ task.materialCount }} 份资料</template><template v-if="page === 'archive' && task.completedOn">{{ task.materialCount ? ' · ' : '' }}完成于 {{ task.completedOn }}</template><template v-else-if="task.date && (page === 'plan' || task.date !== day)">{{ task.materialCount ? ' · ' : '' }}{{ task.date }}</template></span><button class="start" :disabled="busy" @click="run(() => selectTask(task))">{{ task.done ? '查看记录' : task.outcome === 'blocked' ? '查看受阻' : '开始学习' }} <span aria-hidden="true">→</span></button></div>
         </article>
           </div>
         </section>
       </div>
-      <div v-else-if="!nextTask" class="empty"><strong>{{ page === 'today' && filter === 'open' ? '没有待完成的任务' : '当前没有任务' }}</strong><button v-if="!goals.length" class="secondary" @click="startEditor('new')">新建计划</button></div>
+      <div v-else-if="!nextTask" class="empty"><strong>{{ page === 'today' && filter === 'open' ? '没有待完成的任务' : '当前没有任务' }}</strong><button v-if="!goals.length" class="secondary" @click="startEditor('new')">添加学习目标</button></div>
       <section v-if="page === 'today' && filter === 'open' && !selecting && todayCompleted.length" class="completed-today">
         <h2>已完成</h2>
         <button v-for="task in todayCompleted" :key="task.id" type="button" class="completed-task" :disabled="busy" @click="run(() => selectTask(task))"><span aria-hidden="true">✓</span>{{ task.title }}</button>
@@ -1014,17 +1217,16 @@ onUnmounted(() => {
         <button class="primary" :disabled="busy" @click="run(handleConnection)">{{ connection === 'paired' ? '完成' : '连接本地 Agent' }}</button>
       </section>
       <PlanEditor v-else-if="editor" :key="resumedDraft?.id || editor" :mode="editor" :goals="activeGoals" :current-id="activeGoal" :today="today"
-        :resume="resumedDraft" :enqueue="enqueueGeneration" :command="generationCommand" :adjust="getAdjustment" :apply-adjustment="applyAdjustment"
+        :initial-idea="editor === 'new' ? goalIdea : ''" :resume="resumedDraft" :enqueue="enqueueGeneration" :command="generationCommand" :adjust="getAdjustment" :apply-adjustment="applyAdjustment"
         :confirm="applyProposal" @close="editor = undefined; resumedDraft = undefined" @busy="busy = $event" />
       <TaskDetail v-else-if="active" :key="active.id" v-model:confirmed="selfConfirmed"
         :task="active" :name="activeName" :busy="busy" :error="error" :message="message" :pack="pack"
         :assessment="assessment" :history="history" :elapsed="elapsed" :form="result" :worksheet="worksheet" :agent-action="agentAction"
-        :bundles="bundles" :jobs="activeResources" :supplement="supplement" :sync-state="syncState" :sync-message="syncMessage" :sync-conflict="syncConflict"
+        :bundles="bundles" :jobs="activeResources" :material-requests="activeMaterialRequests" :supplement="supplement" :sync-state="syncState" :sync-message="syncMessage" :sync-conflict="syncConflict"
         @close="active = undefined" @assess="run(evaluateTask)" @invalidate="assessment = undefined; selfConfirmed = false"
         @save="run(saveActivity)" @prepare="run(() => prepare({ taskId: active?.id }))" @start="run(() => startTask('ready'))"
-        @launch="run(launchPractice)" @local="run(openDesktopTask)"
-        @generate="(operation, regenerate) => run(() => generateMaterial(operation, regenerate))"
-        @command="(id, action) => run(() => generationCommand(id, action))"
+        @evidence="run(importEvidence)" @launch="run(launchPractice)" @local="run(openDesktopTask)"
+        @generate="generateMaterial" @command="commandForTask"
         @supplement="request => run(() => supplementTask(request))" @apply-supplement="id => run(() => applySupplement(id))"
         @sync="syncMaterials()" @alternate="syncMaterials(true)"
         @reopen="run(reopenTask)" />
