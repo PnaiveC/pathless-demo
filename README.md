@@ -1,6 +1,8 @@
-# 个人目标待办
+# Pathless 学习工作台
 
-面向个人开发学习的执行待办页。新建计划先比较两条路线，再为选定路线安排近期待办。中途有新想法可在原计划预览并应用变更。任务详情集中提供执行材料、完成标准和行动评估。项目使用 Vue、Spring Boot、PostgreSQL 和独立 Windows Agent。
+从学习目标到学习成果。比较路线、安排近期学习步骤，在资料库阅读讲解，在桌面 Agent 打开练习项目，再按完成标准评估成果。日期筛选和独立事项位于「学习安排」，归档与会员方案位于个人中心。
+
+使用 Agent 0.2.3 或更新版本时，在学习步骤点「提交成果或记录结果 → 从桌面 Agent 选取成果」。选择 UTF-8 文本、代码或带文字层的 PDF（最多 10 MB），编辑摘录并确认回传。网页收到后可单独请求 AI 评估，保存结果后在目标的「成果」查看。会员方案处于筹备阶段。
 
 ## 本机运行
 
@@ -21,7 +23,7 @@ npm --prefix agent ci
 npm run dev:local
 ```
 
-打开 [待办页](http://127.0.0.1:5173)。默认开发密码为 `pathless-dev`。后端启动时自动执行 Flyway 迁移。后端与网页均绑定本机回环地址。可在后端进程环境中用 `WORKBENCH_PASSWORD` 修改登录密码。已有 PostgreSQL 时，可用 `DB_PORT`、`DB_NAME`、`DB_PASSWORD` 配置后端，数据库用户为 `pathless`。
+打开 [学习工作台](http://127.0.0.1:5173)。默认开发密码为 `pathless-dev`。后端启动时自动执行 Flyway 迁移。后端与网页均绑定本机回环地址。可在后端进程环境中用 `WORKBENCH_PASSWORD` 修改登录密码。已有 PostgreSQL 时，可用 `DB_PORT`、`DB_NAME`、`DB_PASSWORD` 配置后端，数据库用户为 `pathless`。
 
 模型接入使用兼容 Chat Completions 的端点。启动后端前在本机设置 `MODEL_URL`（完整 Chat Completions 端点，也可填服务根地址或 /v1 基础地址）、`MODEL_NAME` 和 `MODEL_API_KEY`。凭据仅由后端读取。无模型时仍可添加想做的事、查看计划和记录结果。AI 推荐路线和证据评估需要模型配置。
 

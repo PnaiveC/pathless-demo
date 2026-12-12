@@ -34,11 +34,19 @@ function render(state) {
     view('error').textContent = ''
     view('feedback').textContent = ''
   }
+  if (state.evidence?.token !== task?.evidence?.token) {
+    view('source').value = ''
+    view('excerpt').value = ''
+    view('excerpt').maxLength = state.evidence?.limit || 4000
+    view('transfer').disabled = true
+    view('extract-status').textContent = ''
+  }
   task = state
+  view('evidence').hidden = !state.evidence
   view('title').textContent = state.title || '本地任务材料'
-  view('context').textContent = state.taskId ? (state.date ? '计划日期 ' + state.date : '此任务尚未安排日期') :
+  view('context').textContent = state.evidence ? '回传到当前学习步骤' : state.taskId ? (state.date ? '计划日期 ' + state.date : '此任务尚未安排日期') :
     '在工作台打开一项任务，选择「在 Agent 打开」。'
-  view('workbench').disabled = busy || Boolean(state.preview)
+  view('workbench').disabled = busy || Boolean(state.preview || state.evidence)
   view('library').hidden = !state.taskId || Boolean(state.preview)
   view('preview').hidden = !state.preview
   if (state.preview) {
@@ -207,3 +215,48 @@ window.desktop.onFeedback(({ feedback, error }) => {
   view('error').textContent = error
 })
 window.desktop.state().then(render, showError)
+
+async function extractText(file) {
+  if (file.size > 10 * 1024 * 1024) throw new Error('请选择 10 MB 以内的文件')
+  if (!/\.pdf$/i.test(file.name)) {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+    if (text.includes('\0')) throw new Error('请选择文本文件')
+    return text
+  }
+  const { openPdf } = await import('./desktop-pdf.mjs')
+  const load = openPdf(new Uint8Array(await file.arrayBuffer()).toBase64())
+  try {
+    const doc = await load.promise
+    const lines = []
+    for (let i = 1; i <= doc.numPages && lines.length < 100000; i++) {
+      const page = await doc.getPage(i)
+      const content = await page.getTextContent()
+      for (const item of content.items) if (item.str) lines.push(item.str + (item.hasEOL ? '\n' : ' '))
+    }
+    return lines.join('')
+  } finally { await load.destroy() }
+}
+
+view('source').onchange = async () => {
+  const file = view('source').files[0]
+  const token = task.evidence?.token
+  const current = () => token === task.evidence?.token && file === view('source').files[0]
+  view('excerpt').value = ''
+  view('transfer').disabled = true
+  view('extract-status').textContent = ''
+  if (!file) return
+  try {
+    const text = (await extractText(file)).trim()
+    if (!current()) return
+    if (!text) throw new Error('未提取到文字，请选择其他文件')
+    const limit = task.evidence.limit
+    view('excerpt').value = text.slice(0, limit)
+    view('extract-status').textContent = text.length > limit ? '已截取开头，可编辑或替换，最多 ' + limit + ' 字符。' : '请核对要回传的内容。'
+    view('transfer').disabled = false
+  } catch {
+    if (current()) view('extract-status').textContent = '无法提取文字，请选择 10 MB 以内的 UTF-8 文本或带文字层的 PDF。'
+  }
+}
+view('excerpt').oninput = () => { view('transfer').disabled = !view('excerpt').value.trim() }
+view('discard').onclick = () => window.desktop.evidence(task.evidence.token, '')
+view('transfer').onclick = () => window.desktop.evidence(task.evidence.token, view('excerpt').value)

@@ -7,9 +7,6 @@ defineEmits<{ submit: [] }>()
 const reveal = ref(false)
 const expanded = ref(false)
 const field = ref<HTMLInputElement>()
-let returning = false
-try { returning = localStorage.getItem('pathless-visited') === 'yes' } catch { /* Storage can be disabled. */ }
-
 async function start() {
   expanded.value = true
   await nextTick()
@@ -22,15 +19,9 @@ async function start() {
     <div class="sign-in-brand"><i aria-hidden="true"></i>Pathless</div>
     <section class="sign-in-preview" aria-label="关于 Pathless">
       <div class="sign-in-example">
-        <template v-if="returning">
-          <p class="example-kicker">今日待办 · 示例</p>
-          <p class="example-title">从下一步开始。</p>
-          <div class="example-task"><span class="example-dot" aria-hidden="true"></span><div><small>Go 学习计划 · 25 分钟</small><strong>编写第一个命令行工具</strong></div></div>
-        </template>
-        <template v-else>
-          <p class="example-title">把想做的事，<br>变成今天的行动。</p>
-          <p>安排可执行的任务，把第一步和所需资料放在手边。</p>
-        </template>
+        <p class="example-title">从学习目标<br>到学习成果</p>
+        <p>告诉 Pathless 你想学什么。AI 帮你比较路线、准备练习，并根据你提交的成果给出反馈。</p>
+        <div class="example-task"><div><small>Vue 3 · 作品示例</small><strong>做出可搜索的组件清单</strong><p>搜索 <code>button</code></p><p class="example-match">Button · 1 个匹配结果</p></div></div>
         <button class="sign-in-submit mobile-start" type="button" @click="start">开始使用 <span aria-hidden="true">→</span></button>
       </div>
     </section>
@@ -38,7 +29,7 @@ async function start() {
       <form class="sign-in-form" :aria-busy="busy" @submit.prevent="$emit('submit')">
         <header>
           <h1 id="sign-in-title">登录工作台</h1>
-          <p>查看今天要做的事，继续推进你的目标。</p>
+          <p>规划学习路线，继续练习或查看成果反馈。</p>
         </header>
         <div class="sign-in-field">
           <label for="workbench-password">工作台密码</label>
@@ -98,4 +89,9 @@ async function start() {
   .sign-in:has(.sign-in-error) .sign-in-access{display:grid}
 }
 @media(prefers-reduced-motion:reduce){.sign-in-form{animation:none}.sign-in-submit{transition:none}}
+.sign-in-preview{background-color:#101e47;background-image:radial-gradient(ellipse at 95% 10%,#314fb294,transparent 64%),linear-gradient(#b3c9ff12 1px,transparent 1px),linear-gradient(90deg,#b3c9ff12 1px,transparent 1px);background-size:auto,42px 42px,42px 42px;color:#f5f7ff}
+.sign-in-preview::after{display:none}
+.sign-in-example>p:not(.example-title){color:#c5d4ff}
+.example-task{color:var(--ink);line-height:1.65;margin-top:24px}.example-task div{width:100%;gap:8px}.example-match{padding:9px;background:var(--pale);border-radius:7px}
+@media(min-width:791px){.sign-in-brand{color:white}}
 </style>

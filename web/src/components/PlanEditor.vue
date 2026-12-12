@@ -9,6 +9,7 @@ import type { Adjustment, GenerationJob, Goal, Proposal, RouteChoice, RouteResul
 
 const props = defineProps<{
   mode: 'new' | 'supplement'; goals: Goal[]; currentId: string; today: string
+  initialIdea?: string
   resume?: GenerationJob
   enqueue: (operation: 'routes' | 'plan', draft: string, input: object) => Promise<GenerationJob>
   command: (id: string, action: 'cancel' | 'retry') => Promise<void>
@@ -20,7 +21,7 @@ const emit = defineEmits<{ close: []; busy: [value: boolean] }>()
 const initial = props.resume?.input
 const draft = props.resume?.subjectId ?? crypto.randomUUID()
 const goalId = ref(props.currentId)
-const idea = ref(initial?.idea ?? '')
+const idea = ref(initial?.idea ?? props.initialIdea ?? '')
 const foundation = ref(initial?.foundation ?? '')
 const deadline = ref(initial?.deadline ?? (props.mode === 'supplement' ? props.goals.find(goal => goal.id === goalId.value)?.deadline ?? props.today : dateAfter(props.today, 6)))
 const explicitDate = ref(Boolean(initial?.deadline))
@@ -50,7 +51,7 @@ watch([idea, goalId], () => {
     deadline.value = inferDeadline(idea.value, props.today) ??
       (props.mode === 'supplement' ? props.goals.find(goal => goal.id === goalId.value)?.deadline ?? props.today : dateAfter(props.today, 6))
   }
-})
+}, { immediate: true })
 
 watch(() => props.resume, job => {
   if (job?.status !== 'succeeded' || !job.result) return
@@ -133,7 +134,7 @@ async function save() {
 
 <template>
   <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="editor-title">
-    <div class="sheet-head"><h2 id="editor-title">{{ mode === 'new' ? '新建计划' : '调整计划' }}</h2><button class="close" aria-label="关闭" :disabled="pending" @click="emit('close')">×</button></div>
+    <div class="sheet-head"><h2 id="editor-title">{{ mode === 'new' ? '添加学习目标' : '调整计划' }}</h2><button class="close" aria-label="关闭" :disabled="pending" @click="emit('close')">×</button></div>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <section v-if="resume && resume.status !== 'succeeded'" class="resource stack" aria-label="生成进度">
       <p role="status">{{ generationLabel(resume) }}</p><p v-if="resume.error" class="notice error">{{ resume.error }}</p>
@@ -161,7 +162,7 @@ async function save() {
         <label>当前基础<input v-model.trim="foundation" :disabled="pending"></label>
         <MinutesField v-model="minutes" label="每天可用分钟" />
       </div></details>
-      <button class="primary" :disabled="pending">{{ pending ? '正在生成…' : mode === 'new' ? '比较路线' : '预览计划变更' }}</button>
+      <button class="primary" :disabled="pending">{{ pending ? '正在生成…' : mode === 'new' ? '比较学习路线' : '预览计划变更' }}</button>
     </form>
     <div v-if="sourceWarnings.length || sources.length || unreadLinks.length" class="resource stack">
       <h3>参考资料</h3>
@@ -169,7 +170,7 @@ async function save() {
       <p v-for="warning in sourceWarnings" :key="warning.url" class="muted"><a :href="warning.url" target="_blank" rel="noopener noreferrer">打开原网页</a> · {{ warning.message }}</p>
       <p v-for="link in unreadLinks" :key="link" class="muted"><a :href="link" target="_blank" rel="noopener noreferrer">打开原网页</a> · {{ link }}</p>
     </div>
-    <section v-if="routes.length && !proposal" class="resource stack">
+    <section v-if="routes.length && !proposal" class="resource route-options">
       <article v-for="(choice, index) in routes" :key="index" class="proposal-task">
         <h3>{{ choice.title }}</h3>
         <p>{{ choice.approach }}</p><p class="muted">{{ choice.tradeoff }}</p>
