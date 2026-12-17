@@ -27,6 +27,10 @@ const deadline = ref(initial?.deadline ?? (props.mode === 'supplement' ? props.g
 const explicitDate = ref(Boolean(initial?.deadline))
 const links = ref(initial?.links?.join('\n') ?? '')
 const minutes = ref(initial?.minutes ?? 45)
+watch(idea, value => {
+  const daily = value.match(/每[天日]\s*(\d{1,3})\s*分钟/)
+  if (daily && Number(daily[1]) > 0) minutes.value = Number(daily[1])
+}, { immediate: !initial })
 const error = ref('')
 const pending = ref(false)
 const proposal = ref<Proposal>()
@@ -139,9 +143,9 @@ async function save() {
     <section v-if="resume && resume.status !== 'succeeded'" class="resource stack" aria-label="生成进度">
       <p role="status">{{ generationLabel(resume) }}</p><p v-if="resume.error" class="notice error">{{ resume.error }}</p>
       <button v-if="activeGeneration(resume)" type="button" class="text-button" :disabled="pending" @click="run(() => command(resume!.id, 'cancel'))">取消生成</button>
-      <button v-else-if="resume.status === 'failed' || resume.status === 'cancelled'" type="button" class="secondary" :disabled="pending" @click="run(() => command(resume!.id, 'retry'), true)">重试原请求</button>
+      <button v-else-if="resume.status === 'failed' || resume.status === 'cancelled'" type="button" class="secondary" :disabled="pending" @click="run(() => command(resume!.id, 'retry'))">重试原请求</button>
     </section>
-    <form v-if="!activeGeneration(resume)" class="stack" @submit.prevent="run(generate, mode === 'new')">
+    <form v-if="!activeGeneration(resume)" class="stack" @submit.prevent="run(generate)">
       <label v-if="mode === 'supplement'">现有计划<select v-model="goalId" required :disabled="pending"><option disabled value="">请选择</option><option v-for="goal in goals" :key="goal.id" :value="goal.id">{{ goal.title }}</option></select></label>
       <label>{{ mode === 'new' ? '想做什么？' : '有什么变化？' }}<textarea v-model.trim="idea" :disabled="pending" :placeholder="mode === 'new' ? '例如，备战一周后的算法考试' : '例如，加上标准输入练习，但这周总时间不变'" rows="3" maxlength="4000" required></textarea></label>
       <div v-if="mode === 'new'" class="row"><div>截止日 <DateField :model-value="deadline" :min="today" :disabled="pending" label="截止日" @update:model-value="explicitDate = true; deadline = $event"></DateField></div><p v-if="inferred" class="muted">已从描述推断，可修改。</p></div>
@@ -174,7 +178,7 @@ async function save() {
       <article v-for="(choice, index) in routes" :key="index" class="proposal-task">
         <h3>{{ choice.title }}</h3>
         <p>{{ choice.approach }}</p><p class="muted">{{ choice.tradeoff }}</p>
-        <button type="button" class="secondary" :disabled="pending" @click="run(() => chooseRoute(choice), true)">选这条路线</button>
+        <button type="button" class="secondary" :disabled="pending" @click="run(() => chooseRoute(choice))">选这条路线</button>
       </article>
     </section>
     <section v-if="adjustment" class="resource stack">

@@ -33,6 +33,87 @@ class PlannerTest {
     }
 
     @Test
+    void assessmentChecksStructureAndPreservesLines() {
+        var goal = goal(30, 0);
+        String id = submit("tasks", null, null, Map.of("title", "搜索", "goalId", goal.get("id"),
+            "baseRevision", goal.get("revision"), "date", today.toString(), "minutes", 25, "standard", "空查询")).get("id").toString();
+        when(model.ask(eq("assessment"), anyString(), any())).thenReturn(
+            json.readTree("""
+                {"verdict":"partial","reason":["空查询","重试"],"next":["清空输入"]}
+                """), json.readTree("""
+                {"verdict":"met"}
+                """), json.readTree("""
+                {"verdict":"met","reason":["ok",{}]}
+                """), json.readTree("""
+                {"verdict":[],"reason":"ok"}
+                """));
+        var result = submit("tasks", id, "assessment", Map.of("evidence", "输入"));
+        assertEquals("空查询\n重试", result.get("reason"));
+        assertEquals("清空输入", result.get("next"));
+        for (int i = 0; i < 3; i++)
+            assertEquals(502, assertThrows(ResponseStatusException.class,
+                () -> submit("tasks", id, "assessment", Map.of("evidence", "输入"))).getStatusCode().value());
+    }
+
+    @Test
+    void lessonResumesAfterRepairAndRejectsStaleEvents() {
+        var goal = goal(30, 0);
+        String id = submit("tasks", null, null, Map.of("title", "搜索", "goalId", goal.get("id"),
+            "baseRevision", goal.get("revision"), "date", today.toString(), "minutes", 25, "standard", "空查询")).get("id").toString();
+        var q = Map.of("title","搜索","prompt","匹配","setup","关键词","options",List.of("a","b","c"),
+            "answer",1,"feedback",List.of("a","b","c"),"hints",List.of("a","b"),"explanation","原理",
+            "inputs",List.of("a","b"),"outputs",List.of("a","b"));
+        when(model.ask(eq("lesson"), anyString(), any())).thenReturn(json.readTree("{}"),
+            json.valueToTree(Map.of("questions",List.of(q,q,q))));
+        assertThrows(ResponseStatusException.class, () -> submit("tasks", id, "lesson", Map.of()));
+        var course = submit("tasks", id, "lesson", Map.of());
+        int sequence = 0;
+        for (int event : List.of(0,4,3,1,4,1,4,1,4)) {
+            var input = Map.<String,Object>of("event",event,"sequence",sequence++,"version",course.get("version"));
+            submit("tasks", id, "lesson", input);
+            assertThrows(ResponseStatusException.class, () -> submit("tasks", id, "lesson", input));
+        }
+        assertEquals(3, submit("tasks", id, "lesson", Map.of()).get("index"));
+        verify(model,times(2)).ask(eq("lesson"),anyString(),any());
+        when(model.ask(eq("assessment"), anyString(), any())).thenReturn(json.readTree("""
+            {"verdict":"partial","reason":"漏掉空关键词"}
+            """));
+        var assessment = submit("tasks", id, "assessment", Map.of("evidence", "输入"));
+        submit("tasks", id, "activities", Map.of("date", today.toString(), "minutes", 5, "outcome", "done",
+            "assessmentId", assessment.get("id"), "notes", "输入"));
+        var repair = submit("tasks", id, "lesson", Map.of());
+        assertNotEquals(course.get("version"), repair.get("version"));
+        assertEquals(0, repair.get("sequence"));
+        verify(model).ask(eq("lesson"),anyString(),argThat(arg -> arg.toString().contains("漏掉空关键词")));
+    }
+
+    @Test
+    void practiceUpdatesFeedbackWithoutReopeningTheStep() throws Exception {
+        var goal = goal(30, 0);
+        String id = submit("tasks", null, null, Map.of("title", "搜索", "goalId", goal.get("id"),
+            "baseRevision", goal.get("revision"), "date", today.toString(), "minutes", 25, "standard", "支持空查询")).get("id").toString();
+        when(model.ask(eq("assessment"), anyString(), any())).thenReturn(
+            json.readTree("""
+                {"verdict":"partial","reason":"缺少空查询","next":"清空输入"}
+                """), json.readTree("""
+                {"verdict":"met","reason":"空查询展示全部"}
+                """));
+        for (String outcome : List.of("done", "practice")) {
+            var result = submit("tasks", id, "assessment", Map.of("evidence", outcome));
+            submit("tasks", id, "activities", Map.of("date", today.toString(), "minutes", 5, "outcome", outcome,
+                "assessmentId", result.get("id"), "notes", outcome));
+            var step = (Map<?, ?>) ((List<?>) planner.read("learning", null, null, null)).getFirst();
+            assertEquals(true, step.get("done"));
+            assertEquals(result.get("verdict"), ((Map<?, ?>) step.get("feedback")).get("verdict"));
+        }
+        verify(model).ask(eq("assessment"), anyString(), argThat(arg -> arg.toString().contains("清空输入")));
+        submit("tasks", id, "reopen", Map.of());
+        var step = (Map<?, ?>) ((List<?>) planner.read("learning", null, null, null)).getFirst();
+        assertEquals(Map.of(), step.get("feedback"));
+        assertEquals(2, ((List<?>) step.get("evidence")).size());
+    }
+
+    @Test
     void adjustmentsApplyOnlyAfterConfirmationAndReuseUnchangedContext() throws Exception {
         var goal = goal(30, 0);
         String goalId = goal.get("id").toString();

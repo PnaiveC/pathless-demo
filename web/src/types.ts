@@ -1,6 +1,6 @@
 export type Goal = { links?: string[]; route?: string; supplements?: string[]; source?: { name: string; basis: string }; id: string; title: string; outcome: string; foundation: string; start: string; deadline: string; minutes: number; revision: number; archived?: boolean }
 export type Task = { links?: string[]; firstStep?: string; exercise?: string; packReady?: boolean; materialCount?: number; contentRevision?: number; id: string; title: string; goalId?: string; date?: string; originalDate?: string; completedOn?: string; originalMinutes?: number; minutes?: number; standard?: string; outcome?: string; kind?: string; done?: boolean; needsTemplate?: boolean; startFeedback?: string }
-export type Activity = { assessment?: Assessment; id: string; date: string; outcome: string; minutes: number; notes: string }
+export type Activity = { recordedAt?: number; assessment?: Assessment; id: string; date: string; outcome: string; minutes: number; notes: string }
 export type Pack = { firstStep: string; exercise: string; standard: string; reference?: string; template?: string; templatePath?: string; webSources?: WebSource[] }
 export type Worksheet = { title: string; problems: { question: string; solution: string }[] }
 export type DraftTask = Omit<Task, 'id'> & { id?: string; reason?: string; difficulty?: string }

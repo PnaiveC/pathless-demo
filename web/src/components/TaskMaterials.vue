@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StudyText from './StudyText.vue'
 import { computed, ref } from 'vue'
 import { activeGeneration, generationLabel } from '../generation'
 import type { MaterialRequestState } from '../generation'
@@ -80,7 +81,7 @@ const prepared = (operation: MaterialOperation) => operation === 'worksheet' ? B
 </script>
 
 <template>
-  <section class="resource prepared-materials" aria-labelledby="prepared-materials-title">
+  <section v-if="!task.done || links.length || bundles.length || pack?.template || worksheet || syncMessage" class="resource prepared-materials" aria-labelledby="prepared-materials-title">
     <div class="material-heading">
       <h3 id="prepared-materials-title">准备的资料</h3>
       <span class="sync-control">
@@ -116,7 +117,7 @@ const prepared = (operation: MaterialOperation) => operation === 'worksheet' ? B
       <h4>文件资源</h4>
       <ul class="material-list">
         <li v-if="pack?.template">
-          <details><summary>{{ pack.templatePath ?? '练习说明.md' }}</summary><pre>{{ pack.template }}</pre></details>
+          <details><summary>{{ pack.templatePath ?? '练习说明.md' }}</summary><StudyText :text="pack.template" /></details>
           <button type="button" class="material-download" aria-label="下载练习说明" @click="downloadText(pack.templatePath ?? '练习说明.md', pack.template)">↓</button>
         </li>
         <li v-for="bundle in bundles" :key="bundle.id">
@@ -124,7 +125,7 @@ const prepared = (operation: MaterialOperation) => operation === 'worksheet' ? B
             <summary>{{ bundle.kind === 'scaffold' ? '练习项目' : (bundle.files[0]?.path ?? '学习资料') }} <span class="muted">{{ bundle.kind === 'scaffold' ? `· ${bundle.files.length} 个文件` : '' }}</span></summary>
             <p class="muted">{{ bundle.summary }}</p>
             <ul class="material-list file-tree">
-              <li v-for="file in bundle.files" :key="file.path"><details><summary>{{ file.path }}</summary><p>{{ file.description }}</p><pre>{{ file.content }}</pre></details>
+              <li v-for="file in bundle.files" :key="file.path"><details><summary>{{ file.path }}</summary><p>{{ file.description }}</p><StudyText :text="file.content" :path="file.path" /></details>
                 <button type="button" class="material-download" :aria-label="'下载 ' + file.path" @click="downloadText(file.path, file.content)">↓</button></li>
             </ul>
           </details>

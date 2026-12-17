@@ -16,6 +16,11 @@ export function inferDeadline(idea: string, today: string): string | undefined {
     if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value && value >= today) return value
   }
   if (/半\s*个月\s*(?:之后|以后|后|内)/.test(idea)) return dateAfter(today, 15)
+  const span = idea.match(/(?:我有|只有|用|共|总共|安排|计划用)\s*(\d{1,3}|[一二两三四五六七八九十])\s*天(?!后|内|之后|以后)/)
+  if (span) {
+    const days = Number(span[1]) || '零一二三四五六七八九十'.indexOf(span[1].replace('两', '二'))
+    if (days > 0) return dateAfter(today, days - 1)
+  }
   const relative = idea.match(/(?<![0-9])([0-9]{1,3}|[一二两三四五六七八九十]+)\s*(天|周|星期|个月)\s*(之后|以后|后|内)/)
   if (relative) {
     const value = relative[1]

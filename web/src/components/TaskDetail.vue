@@ -1,28 +1,30 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { extractPlanSource } from '../planSource'
 import { activeGeneration, generationLabel } from '../generation'
 import type { MaterialRequestState } from '../generation'
+import type { Feedback } from '../coach'
 import MinutesField from './MinutesField.vue'
 import TaskMaterials from './TaskMaterials.vue'
 import type { Activity, Assessment, GenerationJob, MaterialBundle, MaterialOperation, Pack, Task, ResultForm, SupplementPreview, SyncState, Worksheet } from '../types'
 
 const props = defineProps<{
   task: Task; name: string; busy: boolean; error: string; message: string; pack?: Pack
-  assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; worksheet?: Worksheet
+  feedback?: Partial<Feedback>; assessment?: Assessment; history: Activity[]; elapsed: number; form: ResultForm; worksheet?: Worksheet
   agentAction?: 'open'; bundles: MaterialBundle[]; jobs: GenerationJob[]; supplement?: GenerationJob
   materialRequests: MaterialRequestState
   syncState: SyncState; syncMessage: string; syncConflict: boolean
 }>()
 const confirmed = defineModel<boolean>('confirmed', { required: true })
 const emit = defineEmits<{
+  lesson: []
   close: []; assess: []; invalidate: []; save: []; prepare: []; start: []
   evidence: []; launch: []; local: []; reopen: []; sync: []; alternate: []
   generate: [operation: MaterialOperation, regenerate: boolean]; command: [id: string, action: 'cancel' | 'retry']
   supplement: [request: string]; applySupplement: [id: string]
 }>()
 
-const executionPanel = ref<HTMLElement>()
+const executionPanel = ref<HTMLDetailsElement>()
 const supplementOpen = ref(false)
 const supplementRequest = ref('')
 const supplementPreview = computed(() => props.supplement?.status === 'succeeded' ? props.supplement.result as SupplementPreview | undefined : undefined)
@@ -32,6 +34,7 @@ function openSupplement() {
 }
 
 function startLearning() {
+  if (executionPanel.value) executionPanel.value.open = true
   emit('start')
   executionPanel.value?.focus({ preventScroll: true })
   executionPanel.value?.scrollIntoView({ block: 'start' })
@@ -40,7 +43,14 @@ function startLearning() {
 const notesLimit = 4000
 const evidenceFile = ref<{ name: string; text: string; truncated: boolean }>()
 const evidenceError = ref('')
+watch(() => props.jobs.some(job => activeGeneration(job)), running => {
+  if (running && executionPanel.value) executionPanel.value.open = true
+}, { flush: 'post' })
 const resultPanel = ref<HTMLDetailsElement>()
+const reviewResult = ref<HTMLElement>()
+watch(() => props.assessment, value => {
+  if (value) reviewResult.value?.scrollIntoView({block: 'nearest'})
+}, {flush: 'post'})
 function showResult() {
   const panel = resultPanel.value
   if (!panel) return
@@ -80,7 +90,8 @@ function addEvidence() {
   emit('invalidate')
 }
 
-const outcomes: Record<string, string> = { done: '完成', partial: '部分完成', blocked: '受阻', notDone: '未做', reopened: '重新开始' }
+const choices = { done: '完成', partial: '部分完成', blocked: '受阻', notDone: '未做' }
+const outcomes: Record<string, string> = { ...choices, reopened: '重新开始', practice: '复习' }
 const labels = { met: '证据支持达标', partial: '部分达标', insufficient: '证据不足' }
 const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般般', difficult: '有点难', crazy: '难度过高' }
 </script>
@@ -88,15 +99,22 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
 <template>
   <section class="sheet task-sheet" role="dialog" aria-modal="true" aria-labelledby="task-title">
     <div class="sheet-head"><div><p class="eyebrow">{{ name }}</p><h2 id="task-title">{{ task.title }}</h2></div><div class="row">
-      <button v-if="!task.done" class="secondary" :disabled="busy" @click="showResult">提交成果或记录结果</button>
+      <button v-if="task.goalId" class="secondary" :disabled="busy" @click="emit('lesson')">互动练习</button>
+      <button class="primary" :disabled="busy" @click="showResult">{{ task.done ? '提交复习' : '提交成果' }}</button>
       <button class="close" aria-label="关闭" :disabled="busy" @click="emit('close')">×</button>
     </div></div>
     <p v-if="error && !agentAction" class="notice error" role="alert">{{ error }}</p><p v-if="message && !agentAction" class="notice" role="status">{{ message }}</p>
-    <div class="resource" ref="executionPanel" tabindex="-1">
-      <h3>任务目标</h3><p class="lines">{{ pack?.firstStep || task.firstStep || task.title }}</p>
+    <section v-if="feedback?.verdict" class="coach-tip">
+      <strong>上次评估 · {{ labels[feedback.verdict] }}</strong>
+      <p>{{ feedback.reason }}</p><p v-if="feedback.next">下一步 · {{ feedback.next }}</p>
+    </section>
+    <div class="exercise-copy">
+      <h3>练习内容</h3><p class="lines">{{ pack?.firstStep || task.firstStep || task.title }}</p>
       <p v-if="pack?.exercise || task.exercise" class="lines">{{ pack?.exercise || task.exercise }}</p>
+      <template v-if="task.standard"><h3>完成标准</h3><p class="lines">{{ task.standard }}</p></template>
     </div>
-    <div v-if="task.standard" class="resource"><h3>完成标准</h3><p class="lines">{{ task.standard }}</p></div>
+    <details class="practice-tools" ref="executionPanel" tabindex="-1">
+      <summary>学习资料与桌面项目 <span class="muted">{{ jobs.some(job => activeGeneration(job)) ? '正在生成…' : bundles.length || worksheet || pack?.template ? '查看资料' : task.done ? '打开本地材料' : '生成讲解、练习' }}</span></summary>
     <TaskMaterials :task="task" :pack="pack" :worksheet="worksheet" :bundles="bundles" :jobs="jobs" :requests="materialRequests" :busy="busy"
       :sync-state="syncState" :sync-message="syncMessage" :conflict="syncConflict"
       @prepare="emit('prepare')" @sync="emit('sync')" @alternate="emit('alternate')"
@@ -110,18 +128,19 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       </details>
       <p v-if="agentAction === 'open' && (message || error)" class="notice handoff-status" :class="{ error }" :role="error ? 'alert' : 'status'">{{ error || message }}</p>
     </section>
-    <details v-if="!task.done" ref="resultPanel" class="quick result-record">
-      <summary>记录结果</summary>
+    </details>
+    <details ref="resultPanel" class="quick result-record">
+      <summary>{{ task.done ? '记录复习，不改变完成状态' : '记录结果' }}</summary>
       <form class="stack" @submit.prevent="emit('save')">
         <div class="row">
-          <label>结果<select v-model="form.outcome" aria-label="结果"><option v-for="(label, value) in outcomes" :key="value" :value="value">{{ label }}</option></select></label>
+          <label v-if="!task.done">结果<select v-model="form.outcome" aria-label="结果"><option v-for="(label, value) in choices" :key="value" :value="value">{{ label }}</option></select></label>
           <MinutesField v-if="form.outcome !== 'notDone'" v-model="form.minutes" label="实际分钟" />
         </div>
-        <details class="resource">
+        <details class="resource" open>
           <summary>提交成果与评估</summary>
           <div class="stack">
             <label>感觉怎么样<select v-model="form.feeling" aria-label="感觉怎么样" @change="emit('invalidate')"><option value="">可选</option><option v-for="(label, value) in feelings" :key="value" :value="value">{{ label }}</option></select></label>
-            <label>执行证据<textarea v-model="form.notes" rows="3" :maxlength="notesLimit" placeholder="如果不好判断做的怎么样或者希望有更准确评估、安排，您可补充相关记录，让我为您评估" @input="emit('invalidate')"></textarea></label>
+            <label>执行证据<textarea v-model="form.notes" rows="3" :maxlength="notesLimit" placeholder="粘贴关键代码、运行结果，或说明你如何验证了这一步。" @input="emit('invalidate')"></textarea></label>
             <button type="button" class="secondary" :disabled="busy" @click="emit('evidence')">从桌面 Agent 选取成果</button>
             <label>网页直接选取（TXT、Markdown 或 PDF）<input type="file" accept=".txt,.md,.pdf" :disabled="busy || readingEvidence" @change="readEvidence"></label>
             <p v-if="evidenceError" class="notice error" role="alert">{{ evidenceError }}</p>
@@ -130,16 +149,16 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
               <p v-if="evidenceFile.truncated" class="muted">摘录有截取，可以在剩余 {{ evidenceRoom }} 字符内调整要提交的内容。</p>
               <div class="row"><button type="button" class="secondary" :disabled="busy || !evidenceFile.text.trim() || evidenceFile.text.trim().length > evidenceRoom" @click="addEvidence">附到执行证据</button><button type="button" class="text-button" :disabled="busy" @click="evidenceFile = undefined">移除</button></div>
             </section>
-            <button v-if="task.standard" type="button" class="secondary" :disabled="busy || !form.notes.trim()" @click="emit('assess')">请 AI 按标准评估</button>
-            <div v-if="assessment" class="resource"><strong>{{ labels[assessment.verdict] }}</strong><p class="lines">{{ assessment.reason }}</p><p v-if="assessment.next" class="lines muted">{{ assessment.next }}</p></div>
+            <button v-if="task.standard" type="button" class="secondary" :disabled="busy || !form.notes.trim()" @click="emit('assess')">{{ busy ? '处理中…' : '请 AI 按标准评估' }}</button>
+            <div v-if="assessment" role="status" ref="reviewResult" class="coach-tip"><strong>{{ labels[assessment.verdict] }}</strong><p class="lines">{{ assessment.reason }}</p><p v-if="assessment.next" class="lines muted">下一步 · {{ assessment.next }}</p><p class="muted">保存后，这次反馈会用于推荐练习。</p></div>
           </div>
         </details>
         <label v-if="form.outcome === 'done'" class="check"><input v-model="confirmed" type="checkbox" required>{{ task.standard ? '我确认已达到任务标准' : '我确认已完成此任务' }}</label>
-        <button class="primary" :disabled="busy">保存结果</button>
+        <button class="primary" :disabled="busy">{{ busy ? '处理中…' : task.done ? '保存复习' : '保存结果' }}</button>
       </form>
     </details>
     <details v-if="history.length" class="quick"><summary>行动记录 · 实际 {{ elapsed }} 分钟</summary><ul>
-      <li v-for="entry in history" :key="entry.id">{{ entry.date }} · {{ entry.outcome === 'practice' ? '历史复习记录' : outcomes[entry.outcome] }}<template v-if="entry.outcome !== 'reopened'"> · {{ entry.minutes }} 分钟 {{ entry.notes }}</template><p v-if="entry.assessment" class="muted">{{ labels[entry.assessment.verdict] }} · {{ entry.assessment.reason }}</p></li>
+      <li v-for="entry in history" :key="entry.id">{{ entry.date }} · {{ outcomes[entry.outcome] }}<template v-if="entry.outcome !== 'reopened'"> · {{ entry.minutes }} 分钟 {{ entry.notes }}</template><p v-if="entry.assessment" class="muted">{{ labels[entry.assessment.verdict] }} · {{ entry.assessment.reason }}</p></li>
     </ul></details>
     <template v-if="!task.done">
       <section v-if="supplementOpen" id="task-supplement" class="resource stack" aria-labelledby="task-supplement-title">
@@ -166,7 +185,7 @@ const feelings = { easy: '轻轻松松', simple: '游刃有余', medium: '一般
       </section>
       <div class="task-preview-footer">
         <button type="button" class="text-button" aria-controls="task-supplement" :aria-expanded="supplementOpen" @click="openSupplement">还需要补充？</button>
-        <button type="button" class="primary" :disabled="busy" @click="startLearning">开始学习</button>
+        <button type="button" class="secondary" :disabled="busy" @click="startLearning">开始练习</button>
       </div>
     </template>
     <button v-else class="secondary" :disabled="busy" @click="emit('reopen')">重新开始任务</button>

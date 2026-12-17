@@ -1,4 +1,8 @@
 import { createApp } from 'vue'
-import App from './App.vue'
+import './workbench.css'
+import './studio.css'
 
-createApp(App).mount('#app')
+const view = new URLSearchParams(window.location.search).get('trial') === 'vue'
+  ? import('./components/PracticeLab.vue')
+  : import('./App.vue')
+view.then(({ default: component }) => createApp(component).mount('#app'))
