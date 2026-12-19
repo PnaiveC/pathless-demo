@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -20,6 +21,7 @@ class Workbench {
 
     Workbench(Planner planner, @Value("${pathless.password}") String password) {
         this.planner = planner;
+        if (password.isBlank()) throw new IllegalArgumentException("WORKBENCH_PASSWORD 不能为空");
         this.password = password;
     }
 
@@ -33,7 +35,7 @@ class Workbench {
         return Map.of("status", "ready");
     }
 
-    @PostMapping("/session")
+    @PostMapping(value = "/session", consumes = "application/json")
     void login(@RequestBody Map<String, Object> body, HttpServletRequest request) {
         if (!(body.get("password") instanceof String candidate)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供文本密码");
@@ -74,5 +76,16 @@ class Workbench {
         if (session == null || !Boolean.TRUE.equals(session.getAttribute("account"))) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请登录");
         }
+    }
+}
+
+@RestControllerAdvice
+class ApiErrors {
+    @ExceptionHandler(ResponseStatusException.class)
+    ResponseEntity<Map<String, String>> explain(ResponseStatusException error) {
+        // Framework subclasses may include parser or request details.
+        String message = error.getClass() == ResponseStatusException.class && error.getReason() != null
+            ? error.getReason() : "请求无法处理";
+        return ResponseEntity.status(error.getStatusCode()).body(Map.of("message", message));
     }
 }

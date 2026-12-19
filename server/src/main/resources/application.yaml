@@ -1,8 +1,16 @@
 server:
   address: ${SERVER_ADDRESS}
   port: ${SERVER_PORT}
+  servlet:
+    session:
+      tracking-modes: cookie
+      cookie:
+        name: PATHLESS_SESSION
+        path: /api
+        http-only: true
+        same-site: strict
   error:
-    include-message: always
+    include-message: never
 
 spring:
   jackson:

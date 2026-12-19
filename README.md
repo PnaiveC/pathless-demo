@@ -10,6 +10,10 @@
 
 ## 本机运行
 
+Docker 默认的 `pathless` 是数据库超级用户。需要分离迁移与日常访问权限时，参阅[Docker 复验和分权运行说明](docs/2026-12-20-security.md)。
+
+请在 `server/.env` 设置独立、非空的 `WORKBENCH_PASSWORD`，不要将开发服务暴露到公网。升级后需重新登录。Web 代理应保留原始 Host，浏览器通过同源 `/api` 访问。[本机安全配置与验证](docs/2026-12-20-security.md)
+
 需要 Java 25 LTS、Maven、Node.js 26 LTS 和 Docker Compose。通过 `mvn -v` 与 `node -v` 确认终端使用的版本。在仓库根目录启动 PostgreSQL，再启动后端。
 
 升级 JDK 后，请彻底退出并重开终端和 IDE。若 `mvn -v` 仍显示 Java 21 或编译报 `不支持发行版本 25`，在当前 PowerShell 中把 `JAVA_HOME` 指向本机 JDK 25 安装目录，再运行 `mvn -v`。例如，Zulu 的默认路径为 `$env:JAVA_HOME = 'C:\Program Files\Zulu\zulu-25'`。在 IDE 中同时检查 Maven 导入和运行使用的 JDK，然后重新加载 `server/pom.xml`。

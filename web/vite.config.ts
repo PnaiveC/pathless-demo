@@ -8,6 +8,18 @@ export default defineConfig({
     host: '127.0.0.1',
     port: Number(process.env.PATHLESS_WEB_PORT || 5173),
     strictPort: true,
-    proxy: { '/api': 'http://127.0.0.1:' + (process.env.PATHLESS_API_PORT || '8080') },
+    cors: false,
+    headers: {
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+    },
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:' + (process.env.PATHLESS_API_PORT || '8080'),
+        changeOrigin: false,
+      },
+    },
   },
 })
